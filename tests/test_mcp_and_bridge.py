@@ -293,6 +293,11 @@ class TestRegistryMetadata(unittest.TestCase):
         self.assertIn("startCommand:", smithery)
         self.assertIn("exampleConfig:", smithery)
 
+        dockerfile = (ROOT / "Dockerfile").read_text(encoding="utf-8")
+        self.assertIn("io.github.zhangxun-ai/hongyan-mcp", dockerfile)
+        self.assertIn("USER mcp", dockerfile)
+        self.assertIn("mcp_server.py", dockerfile)
+
 
 if __name__ == "__main__":
     unittest.main()

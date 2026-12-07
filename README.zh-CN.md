@@ -141,6 +141,12 @@ hongyan doctor
 
 ---
 
+## Glama MCP 目录与在线检验
+
+可在 [Glama MCP 目录页](https://glama.ai/mcp/servers/zhangxun-ai/hongyan-mcp) 查看全部 11 个工具的 Schema、安全注解与质量评分，或通过 [Glama MCP Inspector](https://glama.ai/mcp/inspector) 在线测试离线工具（如 `hongyan_preflight`）。
+
+---
+
 ## 本地测试与开发
 
 ```bash

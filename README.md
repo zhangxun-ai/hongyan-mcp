@@ -216,6 +216,16 @@ See [examples/prompts.md](examples/prompts.md) for the complete bilingual cookbo
 
 ---
 
+## Glama MCP Directory & Online Inspector
+
+[![Hongyan MCP Server on Glama](https://glama.ai/mcp/servers/zhangxun-ai/hongyan-mcp/badge)](https://glama.ai/mcp/servers/zhangxun-ai/hongyan-mcp)
+
+Visit the [Hongyan MCP listing on Glama](https://glama.ai/mcp/servers/zhangxun-ai/hongyan-mcp) to:
+- Browse all 11 tools, parameter schemas, annotations, and quality/security grades
+- Test offline capabilities (such as `hongyan_preflight`) online using [Glama MCP Inspector](https://glama.ai/mcp/inspector)
+
+---
+
 ## Local Development & Testing
 
 ```bash
