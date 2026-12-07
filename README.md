@@ -235,3 +235,5 @@ printf '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion
 - **Hongyan Extension Release Repo**: https://github.com/zhangxun-ai/Hongyan-extension
 - **Security Policy**: [SECURITY.md](SECURITY.md)
 - **License**: [MIT](LICENSE)
+
+<!-- mcp-name: io.github.zhangxun-ai/hongyan-mcp -->
