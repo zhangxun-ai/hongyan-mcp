@@ -247,4 +247,4 @@ printf '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion
 - **License**: [MIT](LICENSE)
 
 <!-- mcp-name: io.github.zhangxun-ai/hongyan-mcp -->
-[![Hongyan MCP (hongyan-mcp) on AI Agents Listing](https://aiagentslisting.com/hongyan-mcp-hongyan-mcp/badge.svg?claim=8d16182c44b52534f4d4849d5d1267f9)](https://aiagentslisting.com/mcp/hongyan-mcp-hongyan-mcp)
+[![Hongyan MCP (hongyan-mcp) on AI Agents Listing](https://aiagentslisting.com/hongyan-mcp-hongyan-mcp/badge.svg)](https://aiagentslisting.com/mcp/hongyan-mcp-hongyan-mcp)
