@@ -87,6 +87,8 @@ hongyan evidence --run <上次结果目录> --work dy:7712123449040467151 --sect
 
 ## 五、根据用户的任务选取证据
 
+**小红书原帖链接必须原样使用返回的 `sourceMarkdown` 或完整 `sourceUrl`（保留全部查询参数）。** 当次实时采集（搜索、当前页、博主主页、补采）的小红书作品会自动生成与小红书网页端一致的官方 `webshare` 原帖链接（`public_share_verified` 为独立页强核验通过，`public_share_session` 为当次会话实时获取），两者均提供 `sourceMarkdown` 可直接展示「查看原帖」。需要独立页强核验时，用刚取得的 `noteKey` 执行 `hongyan enrich <noteKey>`（MCP 为 `hongyan_enrich_works`，每次 1–3 篇），遇到 `sourceIssue`、登录或验证要求就停止，禁止反复尝试。`sourceLinkStatus=public_share_unverified` 或 `no_share_link`（如历史资料或核验失败）不得宣称原帖直达，改用 `fallbackMarkdown`（完整标题、作者、`sourceSearchUrl` 和 `sourceFallbackUrl`）。`canonicalUrl` 和 `--require-source` 只用于确认作品身份，**严禁按 `noteKey` 或 24 位编号自行拼接 `/explore/<id>` 地址**（缺少 `xsec_token` 会直接跳转 404 / 300031）。
+
 - **拆解指定的 1–3 篇作品**。优先读取已打开页。需要小红书图页时显式用 `--images`，需要图中文字时用 `--ocr`。OCR 的漏字和版式、图片表达均需对照本地图页。只分析确实读到的页。抖音需要分析口播时才补 `--transcript`，引用附作品链接与毫秒起止位置。
 - **找近期低粉对标**。先从已有结果用 `evidence --from <上海日期> --through <上海日期> --followers-below 30000 --require-source` 确认符合硬条件的样本。搜索卡片不带粉丝数时，回执的 `missingFollowerAuthors` 列出待核验作者；只对相关候选逐位运行 `author`，再对原搜索结果重跑同一筛选，`followerJoin` 会联查同目录已保存的作者结果，不再访问平台。确定超过阈值的约数或下限（如 `52万`、`10万+`）直接计入 `outside`。小红书 1 万粉以上主页仅显示平台约数（如 `2.2万`），默认只放行精确值；如需把保守数学上界确定低于阈值的 1–3 万粉账号纳入核验，可显式追加 `--allow-approximate-bounds`（MCP: `allowApproximateBounds: true`），输出仍须标注 `约 2.2万`，跨边界账号（如 `2.9万` 对 `<3万`）仍保留为未知。报告符合、超出、证据不足各有多少。主页粉丝是观测时的粉丝数。稳定度需要同一作者的多篇作品样本；一次命中只支持单篇入选。样本不足时交付现有确证并写明缺项。
 - **从评论找需求**。默认复用当前页已经加载的样本。只有目标需要才显式补小样本。用 `--section comments --comment-id <编号>` 核验引用和父链，保留出处和采样范围。区分原话中出现的需求、使用障碍和对付费的明确表达。

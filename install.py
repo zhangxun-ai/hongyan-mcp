@@ -16,7 +16,7 @@ sys.dont_write_bytecode = True
 from host import HOST_NAME, helper_diagnostics, skill_targets
 
 BROWSERS = ("chrome", "ego", "dia", "edge", "brave", "chromium")
-CLIENTS = ("codex", "claude", "workbuddy")
+CLIENTS = ("codex", "claude", "workbuddy", "antigravity", "cursor", "windsurf", "trae", "claude-desktop")
 PACKAGE_FILES = ("host.py", "cli.py", "mcp_server.py", "SKILL.md", "README.md")
 
 
@@ -91,12 +91,34 @@ def install_plan(ids, browser, system=None, home=None, env=None, profile_dir=Non
     }
 
 
-def client_targets(selected_clients, home=None, with_mcp=False):
+def _platform_app_config_dir(home, system=None, env=None):
+    system = system or sys.platform
+    env = env or os.environ
+    if system == "darwin":
+        return home / "Library/Application Support"
+    if system == "win32":
+        return Path(env.get("APPDATA", home / "AppData/Roaming"))
+    return Path(env.get("XDG_CONFIG_HOME", home / ".config"))
+
+
+def client_targets(selected_clients, home=None, with_mcp=False, system=None, env=None):
     home = Path(home or Path.home())
     if selected_clients == "auto":
         chosen = ["codex", "claude"]
         if (home / ".workbuddy").exists() or (home / ".codebuddy").exists():
             chosen.append("workbuddy")
+        if with_mcp:
+            app_dir_auto = _platform_app_config_dir(home, system=system, env=env)
+            if (home / ".gemini/config").exists() or (home / ".gemini/antigravity").exists():
+                chosen.append("antigravity")
+            if (home / ".cursor").exists():
+                chosen.append("cursor")
+            if (home / ".codeium/windsurf").exists():
+                chosen.append("windsurf")
+            if (app_dir_auto / "Trae").exists():
+                chosen.append("trae")
+            if (app_dir_auto / "Claude").exists():
+                chosen.append("claude-desktop")
     else:
         chosen = [c.strip().lower() for c in selected_clients.split(",") if c.strip()]
         invalid = [c for c in chosen if c not in CLIENTS]
@@ -106,6 +128,7 @@ def client_targets(selected_clients, home=None, with_mcp=False):
     chosen = list(dict.fromkeys(chosen))
     skill_paths = [p for _, p in skill_targets(home, chosen)]
     mcp_configs = []
+    app_dir = _platform_app_config_dir(home, system=system, env=env)
     if "codex" in chosen and with_mcp:
         mcp_configs.append(home / ".codex/config.toml")
     if "claude" in chosen and with_mcp:
@@ -114,6 +137,16 @@ def client_targets(selected_clients, home=None, with_mcp=False):
         mcp_configs.append(home / ".workbuddy/.mcp.json")
         if (home / ".codebuddy").exists():
             mcp_configs.append(home / ".codebuddy/mcp.json")
+    if "antigravity" in chosen:
+        mcp_configs.append(home / ".gemini/config/mcp_config.json")
+    if "cursor" in chosen:
+        mcp_configs.append(home / ".cursor/mcp.json")
+    if "windsurf" in chosen:
+        mcp_configs.append(home / ".codeium/windsurf/mcp_config.json")
+    if "trae" in chosen:
+        mcp_configs.append(app_dir / "Trae/User/mcp.json")
+    if "claude-desktop" in chosen:
+        mcp_configs.append(app_dir / "Claude/claude_desktop_config.json")
     return {"clients": chosen, "skills": skill_paths, "mcp": mcp_configs}
 
 

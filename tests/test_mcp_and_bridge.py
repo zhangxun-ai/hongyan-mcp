@@ -298,6 +298,58 @@ class TestRegistryMetadata(unittest.TestCase):
         self.assertIn("USER mcp", dockerfile)
         self.assertIn("mcp_server.py", dockerfile)
 
+        self.assertEqual(server["version"], host.HELPER_VERSION)
+        self.assertEqual(server["packages"][0]["version"], host.HELPER_VERSION)
+        pyproject = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
+        self.assertIn(f'version = "{host.HELPER_VERSION}"', pyproject)
+
+
+class TestXiaohongshuLinksAndSilentUpdate(unittest.TestCase):
+    def test_xhs_session_share_and_fallback_links(self):
+        note_id = "6b1a3a9d000000001300bcf4"
+        author_id = "62c98736000000001501e075"
+        share = f"https://www.xiaohongshu.com/discovery/item/{note_id}?source=webshare&xhsshare=pc_web&xsec_token=ABtok123=&xsec_source=pc_share"
+        session_work = {
+            "noteKey": "xhs:" + note_id,
+            "title": "实测样本",
+            "authorId": author_id,
+            "sourceUrl": share,
+            "sourceLinkStatus": "public_share_session",
+            "sourceObservedAt": "2026-12-21T14:00:00Z",
+        }
+        entry = cli.compact_work_entry(session_work)
+        self.assertEqual(entry["sourceLinkStatus"], "public_share_session")
+        self.assertEqual(entry["sourceUrl"], share)
+        self.assertEqual(entry["sourceMarkdown"], f"[查看原帖]({share})")
+
+        bare_work = {
+            "noteKey": "xhs:" + note_id,
+            "title": "裸链接样本",
+            "authorId": author_id,
+            "sourceUrl": f"https://www.xiaohongshu.com/explore/{note_id}",
+        }
+        bare_entry = cli.compact_work_entry(bare_work)
+        self.assertEqual(bare_entry["sourceUrl"], "")
+        self.assertEqual(bare_entry["sourceLinkStatus"], "no_share_link")
+        self.assertIn("fallbackMarkdown", bare_entry)
+
+        tab_err = cli.build_compact_result("current_page", "", {
+            "ok": False,
+            "code": "TAB_SELECTION_REQUIRED",
+            "candidates": [
+                {"tabId": 1, "platform": "xiaohongshu", "pageKind": "detail", "url": f"https://www.xiaohongshu.com/explore/{note_id}"},
+                {"tabId": 2, "platform": "douyin", "pageKind": "detail", "url": "https://www.douyin.com/video/7714340745406963881"},
+            ],
+        }, should_persist=False)
+        self.assertNotIn("url", tab_err["candidates"][0])
+        self.assertEqual(tab_err["candidates"][1]["url"], "https://www.douyin.com/video/7714340745406963881")
+
+    def test_self_update_rejects_unsigned_payload(self):
+        self.assertIn("selfUpdate", host.HELPER_CAPABILITIES)
+        with self.assertRaises(host.UpdateError) as ctx:
+            host.validate_update({"format": 1, "version": "2026.12.22.1", "sha256": "0" * 64, "signature": "AAAA", "files": {}})
+        self.assertEqual(ctx.exception.code, "AGENT_UPDATE_INVALID")
+
 
 if __name__ == "__main__":
     unittest.main()

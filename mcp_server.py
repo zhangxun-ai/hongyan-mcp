@@ -61,7 +61,7 @@ TOOLS = [
     },
     {
         "name": "hongyan_read_current_page",
-        "description": "读取当前已打开的小红书或抖音页面（首页榜单、搜索列表、博主主页、作品详情）中已加载的数据，并将完整明细落盘到本地 .hongyan/runs/ 目录。",
+        "description": "读取当前已打开的小红书或抖音页面（首页榜单、搜索列表、博主主页、作品详情）中已加载的数据，并将完整明细落盘到本地 .hongyan/runs/ 目录。展示小红书作品链接时必须原样使用返回的 sourceMarkdown / sourceUrl（保留全部查询参数），严禁按 noteKey 自行拼接 /explore/<id>。",
         "annotations": {
             "title": "Read Currently Open Page",
             "readOnlyHint": True,
@@ -81,7 +81,7 @@ TOOLS = [
     },
     {
         "name": "hongyan_search_sample",
-        "description": "通过红研在后台标签页采集小红书或抖音关键词搜索结果（探索阶段默认只用 1 个核心词、sort='general'、limit=8 最小采样，最多 80 篇）。涉及商品销量、上架日期、多日增长、低粉对标或复杂多条件筛选时，必须先调用 hongyan_preflight 核对能力边界；返回 unsupported 时停止在线采集。平台在后台停止加载时返回已确认的部分样本，保留精确、约数、下限口径并落盘。",
+        "description": "通过红研在后台标签页采集小红书或抖音关键词搜索结果（探索阶段默认只用 1 个核心词、sort='general'、limit=8 最小采样，最多 80 篇）。涉及商品销量、上架日期、多日增长、低粉对标或复杂多条件筛选时，必须先调用 hongyan_preflight 核对能力边界；返回 unsupported 时停止在线采集。平台在后台停止加载时返回已确认的部分样本，保留精确、约数、下限口径并落盘。展示小红书链接时必须原样使用返回的 sourceMarkdown 或完整 sourceUrl，严禁按 noteKey 自行拼接 /explore/<id>（无 xsec_token 必 404）。",
         "annotations": {
             "title": "Search Xiaohongshu / Douyin Sample",
             "readOnlyHint": True,
@@ -126,7 +126,7 @@ TOOLS = [
     },
     {
         "name": "hongyan_author_overview",
-        "description": "读取小红书或抖音博主公开主页作品样本与红研确定性统计总览（按已加载样本统计点赞中位数、有效分母、10 万赞数量及发布时间）。涉及低粉稳定对标或商品转化分析前，应先调用 hongyan_preflight 核对可用证据边界。",
+        "description": "读取小红书或抖音博主公开主页作品样本与红研确定性统计总览（按已加载样本统计点赞中位数、有效分母、10 万赞数量及发布时间）。涉及低粉稳定对标或商品转化分析前，应先调用 hongyan_preflight 核对可用证据边界。展示小红书作品链接时必须原样使用返回的 sourceMarkdown / sourceUrl，严禁自行拼接 /explore/<id>。",
         "annotations": {
             "title": "Inspect Creator Profile & Stats",
             "readOnlyHint": True,
@@ -167,6 +167,7 @@ TOOLS = [
                 },
                 "comments": {"type": "integer", "minimum": 0, "maximum": 100, "default": 0, "description": "按任务需要指定每篇评论数，默认不补读评论"},
                 "transcript": {"type": "boolean", "default": False, "description": "是否提取视频逐字稿"},
+                "sourceLinks": {"type": "boolean", "description": "当次实时采集的小红书作品会自动返回可直接打开的官方 webshare 链接（sourceMarkdown / sourceUrl）；选 1–3 篇补采时也会自动做独立页强核验。此项可显式要求核验。展示链接必须原样保留全部参数，缺失时用 fallbackMarkdown / sourceSearchUrl / sourceFallbackUrl，严禁拼接 /explore/<id>。"},
                 "images": {"type": "boolean", "description": "保存指定小红书作品的原图，最多 3 篇"},
                 "ocr": {"type": "boolean", "description": "保存图页并用本地助手识别文字"},
                 "asrMode": {"type": "string", "enum": ["auto", "local", "cloud"], "default": "auto", "description": "auto 复用已有稿，超过用户在红研设置的时长阈值（默认 3 分钟，hongyan_status 的 cloudAsr.agentOfficialAfterMinutes）用官方积分，较短视频沿用插件设置。local 只用本地 Whisper、绝不扣积分；cloud 指定已配置的云端通道。"},
@@ -335,6 +336,7 @@ def dispatch_tool(name, arguments, runtime_dir=None):
             "work_enrich",
             {
                 "targets": targets,
+                **({"sourceLinks": True} if args.get("sourceLinks") else {}),
                 "comments": comments,
                 "transcript": bool(args.get("transcript")),
                 "asrMode": asr_mode,

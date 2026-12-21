@@ -6,6 +6,8 @@ endpoint (Unix domain socket chmod 0600 on macOS/Linux, authenticated loopback
 endpoint on Windows). Zero third-party dependencies.
 """
 import argparse
+import base64
+import binascii
 import hashlib
 import hmac
 import json
@@ -16,17 +18,161 @@ import secrets
 import socket
 import struct
 import sys
+import tempfile
 import threading
 import time
 
 HOST_NAME = "com.hongyan.agent"
 PROTOCOL_VERSION = 1
-HELPER_VERSION = "2026.12.06.2"
-HELPER_CAPABILITIES = ("asrQuoteId",)
+HELPER_VERSION = "2026.12.21.1"
+HELPER_CAPABILITIES = ("asrQuoteId", "xhsSessionShare", "selfUpdate")
+MANAGED_UPDATE_FILES = ("host.py", "cli.py", "mcp_server.py", "SKILL.md", "README.md")
+MAX_UPDATE_FILE_BYTES = 512 * 1024
+MAX_UPDATE_TOTAL_BYTES = 2 * 1024 * 1024
+# RSA-3072 public key; the private key never enters the repository or extension.
+UPDATE_PUBLIC_KEY = (int(
+    "8274631c1455b8b1c3bc7f8761f6efd81917272e6a5baa9f2368145974330a99"
+    "9da03b52cac45bea6e8dc60a46043a9bd8e6501504433a016aa034ada375ae6e"
+    "31e24b9dfcca307f18b39a33fdd34e1f74cbba4dbdbabf7ca828aa10cdf146c4"
+    "9db9c7faacff1cd431c2cb86f2f8d27de9092836000bfe424e35e206217a3e97"
+    "241436fcb357f6a881edeea390d2246533058dc5adbca6c7ceb3368b8a38c677"
+    "a3c1a0e88217b26fb73c3fa440038bb810c76627b6881c594e7dec0ab7723b71"
+    "4f58b4f9e7b869dc3f0572a9493bb8106bbd1c583e4afaaae713db26e4b1925d"
+    "bb899a5c2ef6cd447a5aa01de9dbec279dc2af9a4ac971add6646709cf8db05e"
+    "cd7443c2800a6b001b65f4fbad39b1df314714f0e2c652b4c9832f9bed0554f9"
+    "e272f8c499208476f7d54c0881c97cad8b7bd4133274fbbc37343c1b76ef7f01"
+    "558ba34b5202e311a0511216ae990cce4df7921bd4fe2667e9076e71f8f2501f"
+    "2f71e599398793f6fe4d22bdb7238c633f4f732492098e650b39f62f658bf66b", 16), 65537)
+SHA256_DIGEST_INFO = bytes.fromhex("3031300d060960864801650304020105000420")
 MAX_IN_FRAME = 16 * 1024 * 1024
 MAX_OUT_FRAME = 900 * 1024
 HEARTBEAT_SECONDS = 25.0
 DEFAULT_TIMEOUT_SECONDS = 240.0
+
+
+class UpdateError(Exception):
+    def __init__(self, code, message=""):
+        super().__init__(message or code)
+        self.code = code
+
+
+def parse_helper_version(value):
+    if not isinstance(value, str) or not re.fullmatch(r"\d{4}\.\d{1,2}\.\d{1,2}(?:\.\d+)?", value.strip()):
+        return None
+    parts = [int(p) for p in value.strip().split(".")]
+    while len(parts) < 4:
+        parts.append(0)
+    return tuple(parts)
+
+
+def update_manifest_digest(decoded_files):
+    lines = []
+    for name in sorted(MANAGED_UPDATE_FILES):
+        raw = decoded_files[name]
+        lines.append(f"{name}:{hashlib.sha256(raw).hexdigest()}\n")
+    return hashlib.sha256("".join(lines).encode("ascii")).hexdigest()
+
+
+def update_message(version, digest):
+    return b"hongyan-agent-bridge-update\x00" + version.encode("ascii") + b"\x00" + digest.encode("ascii")
+
+
+def rsa_verify(message, signature, key=None):
+    """RSASSA-PKCS1-v1_5 with SHA-256, standard library only."""
+    modulus, exponent = key or UPDATE_PUBLIC_KEY
+    size = (modulus.bit_length() + 7) // 8
+    if not isinstance(signature, bytes) or len(signature) != size:
+        return False
+    value = int.from_bytes(signature, "big")
+    if value >= modulus:
+        return False
+    padding = size - 3 - len(SHA256_DIGEST_INFO) - 32
+    expected = b"\x00\x01" + b"\xff" * padding + b"\x00" + SHA256_DIGEST_INFO + hashlib.sha256(message).digest()
+    return padding >= 8 and hmac.compare_digest(pow(value, exponent, modulus).to_bytes(size, "big"), expected)
+
+
+def validate_update(request, key=None):
+    if not isinstance(request, dict) or request.get("format") != 1:
+        raise UpdateError("AGENT_UPDATE_INVALID", "助手更新包格式无效，已保留当前版本。")
+    version = request.get("version")
+    digest = request.get("sha256")
+    files_obj = request.get("files")
+    if (parse_helper_version(version) is None or not isinstance(digest, str)
+            or not re.fullmatch(r"[0-9a-f]{64}", digest)
+            or not isinstance(files_obj, dict)
+            or set(files_obj.keys()) != set(MANAGED_UPDATE_FILES)):
+        raise UpdateError("AGENT_UPDATE_INVALID", "助手更新包清单不完整，已保留当前版本。")
+    try:
+        signature = base64.b64decode(request.get("signature") or "", validate=True)
+    except (TypeError, ValueError, binascii.Error):
+        raise UpdateError("AGENT_UPDATE_INVALID", "助手更新包签名格式无效，已保留当前版本。")
+    decoded = {}
+    total_size = 0
+    for name in MANAGED_UPDATE_FILES:
+        encoded = files_obj.get(name)
+        if not isinstance(encoded, str) or not encoded:
+            raise UpdateError("AGENT_UPDATE_INVALID", "助手更新包文件缺失，已保留当前版本。")
+        try:
+            raw = base64.b64decode(encoded, validate=True)
+        except (TypeError, ValueError, binascii.Error):
+            raise UpdateError("AGENT_UPDATE_INVALID", "助手更新包文件编码无效，已保留当前版本。")
+        if not 0 < len(raw) <= MAX_UPDATE_FILE_BYTES:
+            raise UpdateError("AGENT_UPDATE_INVALID", "助手更新包文件大小超限，已保留当前版本。")
+        total_size += len(raw)
+        if total_size > MAX_UPDATE_TOTAL_BYTES:
+            raise UpdateError("AGENT_UPDATE_INVALID", "助手更新包总大小超限，已保留当前版本。")
+        decoded[name] = raw
+    actual_digest = update_manifest_digest(decoded)
+    if not hmac.compare_digest(actual_digest, digest) or not rsa_verify(update_message(version, digest), signature, key):
+        raise UpdateError("AGENT_UPDATE_INVALID", "助手更新包签名校验未通过，已保留当前版本。")
+    declared = re.search(rb'^HELPER_VERSION\s*=\s*"([^"]+)"', decoded["host.py"], re.M)
+    if not declared or declared.group(1).decode("ascii", errors="ignore") != version:
+        raise UpdateError("AGENT_UPDATE_INVALID", "助手更新包版本号不一致，已保留当前版本。")
+    for name in ("host.py", "cli.py", "mcp_server.py"):
+        try:
+            compile(decoded[name], name, "exec")
+        except (SyntaxError, ValueError):
+            raise UpdateError("AGENT_UPDATE_INVALID", "助手更新包源码编译检查未通过，已保留当前版本。")
+    return version, decoded
+
+
+def declared_helper_version(path):
+    try:
+        raw = Path(path).read_bytes()[:MAX_UPDATE_FILE_BYTES]
+    except OSError:
+        return ""
+    match = re.search(rb'^HELPER_VERSION\s*=\s*"([^"]+)"', raw, re.M)
+    return match.group(1).decode("ascii", errors="ignore") if match else ""
+
+
+def _file_lock(handle):
+    if os.name == "nt":
+        import msvcrt
+        handle.seek(0)
+        msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+    else:
+        import fcntl
+        fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+
+def _atomic_write_bytes(target, content, mode=0o600):
+    target = Path(target)
+    fd, tmp_name = tempfile.mkstemp(prefix="." + target.name + ".upd-", dir=str(target.parent))
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(content)
+            handle.flush()
+            os.fsync(handle.fileno())
+        if os.name != "nt":
+            os.chmod(tmp_path, mode)
+        os.replace(tmp_path, target)
+    except Exception:
+        try:
+            tmp_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
 
 
 def _safe_exists(path):
@@ -57,6 +203,10 @@ def skill_targets(home, clients):
         if client == "codex":
             paths = [home / folder / "skills/hongyan/SKILL.md" for folder in (".agents", ".codex")]
             targets.extend((client, p) for p in ([p for p in paths if _safe_exists(p) or _safe_is_symlink(p)] or paths[:1]))
+        elif client == "antigravity":
+            targets.append((client, home / ".gemini/config/skills/hongyan/SKILL.md"))
+        elif client in ("cursor", "windsurf", "trae", "claude-desktop"):
+            continue
         else:
             targets.append((client, home / ("." + client) / "skills/hongyan/SKILL.md"))
             if client == "workbuddy" and _safe_exists(home / ".codebuddy"):
@@ -94,10 +244,16 @@ def _mcp_server_entry_state(client, path):
 
 def _mcp_diagnostics(home, clients):
     rows = []
+    app_dir = (home / "Library/Application Support") if sys.platform == "darwin" else (Path(os.environ.get("APPDATA", home / "AppData/Roaming")) if sys.platform == "win32" else Path(os.environ.get("XDG_CONFIG_HOME", home / ".config")))
     mapping = {
         "codex": home / ".codex/config.toml",
         "claude": home / ".claude.json",
         "workbuddy": home / ".workbuddy/.mcp.json",
+        "antigravity": home / ".gemini/config/mcp_config.json",
+        "cursor": home / ".cursor/mcp.json",
+        "windsurf": home / ".codeium/windsurf/mcp_config.json",
+        "trae": app_dir / "Trae/User/mcp.json",
+        "claude-desktop": app_dir / "Claude/claude_desktop_config.json",
     }
     for client in clients:
         if client not in mapping:
@@ -535,6 +691,83 @@ class AgentBridgeHost:
                 self.stop_event.set()
                 break
 
+    def apply_update(self, request, key=None, target_dir=None, home=None, current_version=None):
+        version, decoded = validate_update(request, key=key)
+        running_ver = current_version if current_version is not None else HELPER_VERSION
+        running_tuple = parse_helper_version(running_ver)
+        target_tuple = parse_helper_version(version)
+        if running_tuple is not None and target_tuple <= running_tuple:
+            return {"ok": True, "status": "current", "helperVersion": running_ver}
+        install_dir = Path(target_dir or self.paths["dir"])
+        host_target = install_dir / "host.py"
+        if target_dir is None:
+            try:
+                installed = Path(__file__).resolve() == host_target.resolve() and host_target.is_file() and not host_target.is_symlink()
+            except OSError:
+                installed = False
+            if not installed:
+                raise UpdateError("AGENT_UPDATE_UNSUPPORTED", "当前运行的不是已安装的助手目录，未执行自动更新。")
+        with self.pending_lock:
+            if self.pending:
+                raise UpdateError("AGENT_UPDATE_BUSY", "当前有正在执行的红研任务，稍后空闲时再更新。")
+        lock_path = install_dir / "update.lock"
+        try:
+            install_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+            lock_handle = open(lock_path, "a+b")
+        except OSError:
+            raise UpdateError("AGENT_UPDATE_STORAGE_FAILED", "无法创建更新锁文件。")
+        try:
+            if os.name == "nt":
+                lock_handle.seek(0, os.SEEK_END)
+                if lock_handle.tell() == 0:
+                    lock_handle.write(b"0")
+                    lock_handle.flush()
+            try:
+                _file_lock(lock_handle)
+            except OSError:
+                raise UpdateError("AGENT_UPDATE_BUSY", "另一进程正在更新助手，稍后自动重试。")
+            disk_ver = declared_helper_version(host_target)
+            disk_tuple = parse_helper_version(disk_ver)
+            if disk_tuple is not None and disk_tuple >= target_tuple:
+                return {"ok": True, "status": "current", "helperVersion": disk_ver}
+            for name in MANAGED_UPDATE_FILES:
+                dest = install_dir / name
+                if _safe_is_symlink(dest):
+                    raise UpdateError("AGENT_UPDATE_UNSUPPORTED", "检测到符号链接文件，拒绝自动覆盖。")
+            old_skill_path = install_dir / "SKILL.md"
+            old_skill_sha = None
+            if _safe_is_file(old_skill_path) and not _safe_is_symlink(old_skill_path):
+                try:
+                    old_skill_sha = hashlib.sha256(old_skill_path.read_bytes()).hexdigest()
+                except OSError:
+                    old_skill_sha = None
+            # Replace companion files first and host.py last so the on-disk version
+            # advances only after every managed file is atomically in place.
+            write_order = ("cli.py", "mcp_server.py", "SKILL.md", "README.md", "host.py")
+            for name in write_order:
+                mode = 0o600 if name.endswith(".py") else 0o644
+                _atomic_write_bytes(install_dir / name, decoded[name], mode=mode)
+            updated_skills = []
+            if old_skill_sha:
+                user_home = Path(home or Path.home())
+                new_skill_bytes = decoded["SKILL.md"]
+                for _client, skill_path in skill_targets(user_home, ("codex", "claude", "workbuddy", "antigravity")):
+                    if not _safe_is_file(skill_path) or _safe_is_symlink(skill_path):
+                        continue
+                    try:
+                        current_sha = hashlib.sha256(skill_path.read_bytes()).hexdigest()
+                        if current_sha == old_skill_sha:
+                            _atomic_write_bytes(skill_path, new_skill_bytes, mode=0o644)
+                            updated_skills.append(str(skill_path))
+                    except OSError:
+                        pass
+            return {"ok": True, "status": "updated", "helperVersion": version, "updatedSkills": updated_skills}
+        finally:
+            try:
+                lock_handle.close()
+            except OSError:
+                pass
+
     def dispatch_native_message(self, msg):
         if not isinstance(msg, dict):
             return
@@ -554,6 +787,21 @@ class AgentBridgeHost:
                 "protocolVersion": PROTOCOL_VERSION,
                 "pid": os.getpid(),
                 "transport": self.transport,
+            })
+            return
+        if msg_type == "update":
+            request_id = str(msg.get("requestId") or "")
+            try:
+                result = self.apply_update(msg)
+            except UpdateError as exc:
+                result = {"ok": False, "code": exc.code, "error": str(exc)}
+            except Exception:
+                result = {"ok": False, "code": "AGENT_UPDATE_FAILED", "error": "本机助手自动更新未完成，已保留当前版本。"}
+            self.send_native({
+                "type": "update_result",
+                "protocolVersion": PROTOCOL_VERSION,
+                "requestId": request_id,
+                "result": result,
             })
             return
         if msg_type == "pong":

@@ -21,7 +21,7 @@ import socket
 import stat
 import sys
 import time
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, urlencode, urlsplit
 
 try:
     from host import HELPER_VERSION, PROTOCOL_VERSION, endpoint_paths, helper_diagnostics, recv_line_json, send_line_json
@@ -409,8 +409,10 @@ def compact_work_entry(item):
         "commentsPrecision": metric_precision(comments_m),
         "hasTranscript": bool((item.get("transcript") or {}).get("text")),
         "commentSampleCount": len(item.get("commentItems") or []),
-        "sourceUrl": item.get("sourceUrl") or item.get("url") or "",
+        "sourceUrl": report_work_links(item)[0],
     }
+    if is_xhs_work(item):
+        entry.update(xhs_report_fields(item))
     if date_status == "date_conflict" and item.get("publicationEvidence"):
         entry["publicationEvidence"] = item["publicationEvidence"]
     follower_metric = (item.get("authorProfile") or {}).get("followerMetric")
@@ -745,6 +747,18 @@ def receipt_lines(receipt):
     return lines
 
 
+def work_link_markdown(item):
+    share, fallback = report_work_links(item)
+    link = f" · [原作品]({share})" if share and not is_xhs_work(item) else ""
+    if source_link_status(item, share) in ("public_share_verified", "public_share_session"):
+        return f" · [查看原帖]({share})"
+    recovery = f" · [在小红书查找]({fallback})" if fallback else ""
+    search = title_search_url(item)
+    if search and search != fallback:
+        recovery += f" · [按标题搜索]({search})"
+    return link + recovery
+
+
 def render_digest_markdown(action, data, works, gaps, receipt):
     lines = [f"# 红研 Agent 速读摘要 · {action}", "", *receipt_lines(receipt)]
     lines.append(f"- 本文含明细 {len(works)} / 已取得作品 {len(data['works'])} 篇")
@@ -769,6 +783,8 @@ def render_digest_markdown(action, data, works, gaps, receipt):
         comments_cnt = metric_text(work_metric(item, "comments")) or "未知"
         lines.append(f"## {idx}. {title}")
         lines.append("")
+        if is_xhs_work(item):
+            lines.append(f"- 作者：{item.get('authorName') or '未知'}{work_link_markdown(item)}")
         lines.append(f"- 标识：`{key}` · 平台：{item.get('platform', '')} · 发布：{pub} · 赞 {likes} · 藏 {collects} · 评 {comments_cnt}")
         body = str(item.get("body") or item.get("desc") or "").strip()
         if body:
@@ -801,7 +817,7 @@ def write_works_csv(path, works):
         "platform", "noteKey", "id", "type", "title", "authorName", "authorId",
         "publishedAt", "likes", "likesPrecision", "collects", "collectsPrecision",
         "comments", "commentsPrecision", "shares", "sharesPrecision",
-        "sourceUrl", "hasTranscript", "commentSampleCount",
+        "sourceUrl", "sourceFallbackUrl", "sourceSearchUrl", "sourceLinkStatus", "sourceVerifiedAt", "hasTranscript", "commentSampleCount",
         "publishedDate", "publishedDateStatus", "publicationTimeZone", "publicationEvidence",
     ]
     with open(path, "w", encoding="utf-8-sig", newline="") as handle:
@@ -809,6 +825,7 @@ def write_works_csv(path, works):
         writer.writeheader()
         for item in works:
             published_day, date_status = work_publication_date(item)
+            share, fallback = report_work_links(item)
             writer.writerow({
                 "platform": item.get("platform", ""),
                 "noteKey": item.get("noteKey", ""),
@@ -826,7 +843,11 @@ def write_works_csv(path, works):
                 "commentsPrecision": metric_precision(work_metric(item, "comments")),
                 "shares": metric_value(work_metric(item, "shares")),
                 "sharesPrecision": metric_precision(work_metric(item, "shares")),
-                "sourceUrl": item.get("sourceUrl") or item.get("url") or "",
+                "sourceUrl": share,
+                "sourceFallbackUrl": fallback,
+                "sourceLinkStatus": source_link_status(item, share),
+                "sourceSearchUrl": title_search_url(item),
+                "sourceVerifiedAt": item.get("sourceVerifiedAt", "") if source_link_status(item, share) == "public_share_verified" else "",
                 "hasTranscript": "yes" if item.get("transcript", {}).get("text") else "no",
                 "commentSampleCount": len(item.get("commentItems") or []),
                 "publishedDate": published_day,
@@ -852,8 +873,20 @@ def render_work_markdown(item):
             f"- 日期依据：{source} · {kind} · 原值 {row.get('raw') or '未知'}"
             f" · 上海日 {row.get('date') or '未知'} · 观察时刻 {row.get('observedAt') or '未知'}{run}"
         )
-    if item.get("sourceUrl") or item.get("url"):
-        lines.append(f"- 原作品链接：{item.get('sourceUrl') or item.get('url')}")
+    share, fallback = report_work_links(item)
+    if share:
+        status = source_link_status(item, share)
+        label = "官方分享链接（交付前需验证）" if is_xhs_work(item) else "原作品链接"
+        if status == "public_share_verified":
+            label = f"原帖（{item['sourceVerifiedAt']} 在本机核验）"
+        elif status == "public_share_session":
+            label = f"原帖（{item['sourceObservedAt']} 当次实时获取）"
+        lines.append(f"- {label}：{share}")
+    if fallback:
+        lines.append(f"- [在小红书查找作品]({fallback})")
+        search = title_search_url(item)
+        if search and search != fallback:
+            lines.append(f"- [按标题搜索]({search})")
     followers = (item.get("authorProfile") or {}).get("followerMetric")
     if isinstance(followers, dict) and metric_text(followers):
         lines.append(f"- 作者粉丝（观测时）：{metric_text(followers)} · {followers.get('observedAt') or '时间未记录'}")
@@ -985,6 +1018,17 @@ def _attach_profile_followers(works, profile):
     return works
 
 
+def _sanitize_library_links(value):
+    if isinstance(value, list):
+        return [_sanitize_library_links(item) for item in value]
+    if isinstance(value, dict):
+        raw_link = value.get("sourceUrl") or value.get("url")
+        if raw_link and (is_xhs_work(value) or re.match(r"^https://(?:www\.)?xiaohongshu\.com/(?:explore/|discovery/item/|search_result/)", str(raw_link))):
+            value = portable_work({**value, "platform": "xiaohongshu"})
+        return {key: _sanitize_library_links(item) for key, item in value.items()}
+    return value
+
+
 def _sanitize_library_value(value):
     if isinstance(value, str):
         if value.startswith("data:image/") and ";base64," in value[:64] and len(value) > 256:
@@ -993,6 +1037,9 @@ def _sanitize_library_value(value):
     if isinstance(value, list):
         return [_sanitize_library_value(item) for item in value]
     if isinstance(value, dict):
+        raw_link = value.get("sourceUrl") or value.get("url")
+        if raw_link and (is_xhs_work(value) or re.match(r"^https://(?:www\.)?xiaohongshu\.com/(?:explore/|discovery/item/|search_result/)", str(raw_link))):
+            value = portable_work({**value, "platform": "xiaohongshu"})
         cleaned = {}
         for key, item in value.items():
             if key == "evidence" and isinstance(item, list) and len(item) > 12:
@@ -1040,6 +1087,8 @@ def persist_run(action, slug, data, receipt, out_dir=None):
             _attach_profile_followers(works, data.get("profile"))
         if materialize_image_evidence(works, base, receipt):
             files["mediaDir"] = str(base / "media")
+        works = [portable_work(w) for w in works]
+        data = {**data, "works": works}
         works_json = base / "works.json"
         works_json.write_text(json.dumps(works, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         files["worksJson"] = str(works_json)
@@ -1078,8 +1127,11 @@ def persist_run(action, slug, data, receipt, out_dir=None):
 
     library_items = data.get("items") if isinstance(data.get("items"), list) else None
     if library_items is not None:
+        safe_lib = _sanitize_library_links(data)
+        data = safe_lib
+        library_items = data.get("items") if isinstance(data.get("items"), list) else []
         lib_path = base / "library.json"
-        lib_path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        lib_path.write_text(json.dumps(safe_lib, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         files["libraryJson"] = str(lib_path)
         detail_md_items = [
             entry for entry in library_items
@@ -1126,10 +1178,10 @@ def persist_run(action, slug, data, receipt, out_dir=None):
             comments = metric_text(work_metric(item, "comments")) or "未知"
             pub = work_publication_text(item)
             author = item.get("authorName") or ""
-            summary_lines.append(
-                f"{idx}. [{item.get('title') or '未命名'}]({item.get('sourceUrl') or item.get('url') or ''})"
-                f" · {author} · {pub} · 赞 {likes} · 藏 {collects} · 评 {comments} (`{item.get('noteKey') or item.get('id') or ''}`)"
-            )
+            title = item.get('title') or '未命名'
+            links = work_link_markdown(item)
+            summary_lines.append(f"{idx}. {title} · {author} · {pub} · 赞 {likes} · 藏 {collects} · 评 {comments}"
+                                 f" (`{item.get('noteKey') or item.get('id') or ''}`){links}")
     if suggestions is not None:
         summary_lines.append(f"- 原生联想词数：{len(suggestions)}")
     if library_items is not None and not works:
@@ -1147,7 +1199,8 @@ def persist_run(action, slug, data, receipt, out_dir=None):
                     title = detail_obj.get("title") or src.get("title") or "未命名记录"
                     author = src.get("authorName") or detail_obj.get("authorName") or ""
                     rec_id = detail_obj.get("id") or detail_obj.get("reportId") or ""
-                    url = src.get("sourceUrl") or ""
+                    safe_source = _sanitize_library_value({**src, "title": title})
+                    url = safe_source.get("sourceUrl") or safe_source.get("sourceSearchUrl") or safe_source.get("sourceFallbackUrl") or ""
                     meta_parts = [p for p in (author, f"`{rec_id}`" if rec_id else "", url) if p]
                     summary_lines.append(f"{idx}. **{title}**" + (" · " + " · ".join(meta_parts) if meta_parts else ""))
                 else:
@@ -1197,10 +1250,92 @@ def compact_works_preview(works, limit=10):
     return [compact_work_entry(item) for item in ordered[:limit]]
 
 
+def is_xhs_work(work):
+    return work.get("platform") in ("xiaohongshu", "xhs") or str(work.get("noteKey") or "").startswith("xhs:")
+
+
+def source_link_status(work, share):
+    if not is_xhs_work(work):
+        return ""
+    if not share:
+        return "no_share_link"
+    if work.get("sourceLinkStatus") == "public_share_verified" and work.get("sourceVerifiedAt"):
+        return "public_share_verified"
+    if work.get("sourceLinkStatus") == "public_share_session" and work.get("sourceObservedAt"):
+        return "public_share_session"
+    return "public_share_unverified"
+
+
+def title_search_url(work):
+    keyword = re.sub(r"[^\w\u3400-\u9fff]+", " ", str(work.get("title") or "")).strip()[:100]
+    return "https://www.xiaohongshu.com/search_result?" + urlencode({"keyword": keyword}) if keyword and is_xhs_work(work) else ""
+
+
+def xhs_report_fields(work):
+    share, fallback = report_work_links(work)
+    status = source_link_status(work, share)
+    search = title_search_url(work)
+    fields = {"sourceUrl": share, "sourceFallbackUrl": fallback, "sourceLinkStatus": status,
+              "sourceSearchUrl": search}
+    if status == "public_share_verified":
+        fields["sourceVerifiedAt"] = work["sourceVerifiedAt"]
+        fields["sourceMarkdown"] = f"[查看原帖]({share})"
+    elif status == "public_share_session":
+        fields["sourceObservedAt"] = work["sourceObservedAt"]
+        fields["sourceMarkdown"] = f"[查看原帖]({share})"
+    else:
+        parts = []
+        if search:
+            parts.append(f"[按标题搜索]({search})")
+        if fallback and fallback != search:
+            parts.append(f"[作者主页]({fallback})")
+        if parts:
+            fields["fallbackMarkdown"] = " · ".join(parts)
+    if work.get("sourceIssue"):
+        fields["sourceIssue"] = "verification_failed" if work["sourceIssue"] == "verification_failed" else "share_unavailable"
+    return fields
+
+
+def portable_work(work):
+    if not is_xhs_work(work):
+        return work
+    row = {k: v for k, v in work.items() if k not in ("url", "sourceUrl", "canonicalUrl", "sourceVerifiedAt", "sourceObservedAt", "sourceIdentity", "sourceMarkdown", "fallbackMarkdown")}
+    if has_matching_work_source(work):
+        row["sourceIdentity"] = work["noteKey"]
+    row.update(xhs_report_fields(work))
+    return row
+
+
+def report_work_links(work):
+    source = str(work.get("sourceUrl") or work.get("url") or "")
+    if not is_xhs_work(work):
+        return source, ""
+    share = ""
+    try:
+        url = urlsplit(source)
+        query = parse_qs(url.query, keep_blank_values=True)
+        token = query.get("xsec_token", [])
+        if (url.scheme == "https" and url.netloc == "www.xiaohongshu.com" and not url.fragment
+            and re.fullmatch(r"/discovery/item/[a-f\d]{24}", url.path, re.I)
+            and str(work.get("noteKey") or "") == "xhs:" + url.path.rsplit("/", 1)[-1].lower()
+            and len(token) == 1 and re.fullmatch(r"[A-Za-z0-9_+=/-]{1,512}", token[0])
+            and query == {"source": ["webshare"], "xhsshare": ["pc_web"], "xsec_source": ["pc_share"], "xsec_token": token}):
+            share = source
+    except ValueError:
+        pass
+    author_id = str(work.get("authorId") or "")
+    if re.fullmatch(r"[a-f\d]{24}", author_id, re.I):
+        return share, "https://www.xiaohongshu.com/user/profile/" + author_id.lower()
+    keyword = " ".join(str(work.get(key) or "").strip() for key in ("title", "authorName")).strip()[:160]
+    return share, ("https://www.xiaohongshu.com/search_result?" + urlencode({"keyword": keyword})) if keyword else ""
+
+
 def has_matching_work_source(work):
     key = str(work.get("noteKey") or "")
+    if not any(work.get(k) for k in ("url", "sourceUrl", "canonicalUrl")):
+        return bool(re.fullmatch(r"xhs:[a-f\d]{24}", key) and work.get("sourceIdentity") == key)
     try:
-        url = urlsplit(str(work.get("sourceUrl") or work.get("url") or ""))
+        url = urlsplit(str(work.get("sourceUrl") or work.get("url") or work.get("canonicalUrl") or ""))
         if url.scheme != "https" or url.username or url.password or url.port not in (None, 443):
             return False
     except ValueError:
@@ -1508,7 +1643,19 @@ def build_compact_result(action, slug, reply, out_dir=None, should_persist=True)
     }
     for field in ("code", "error", "taskId", "runId", "hint", "retryAt", "riskPersistence", "browserActivity", "candidates"):
         if field in reply:
-            summary[field] = reply[field]
+            if field == "candidates" and isinstance(reply[field], list):
+                cleaned_candidates = []
+                for tab in reply[field]:
+                    if isinstance(tab, dict):
+                        row = dict(tab)
+                        if is_xhs_work(row) and row.get("pageKind") == "detail":
+                            row.pop("url", None)
+                        cleaned_candidates.append(row)
+                    else:
+                        cleaned_candidates.append(tab)
+                summary[field] = cleaned_candidates
+            else:
+                summary[field] = reply[field]
         elif field in data and field in ("taskId", "runId"):
             summary[field] = data[field]
     for field in ("coverage", "attempt", "recordType", "nextCursor", "unseenCount", "hitCount",
@@ -1552,6 +1699,9 @@ def build_compact_result(action, slug, reply, out_dir=None, should_persist=True)
     if isinstance(data.get("works"), list):
         works_list = data["works"]
         summary["workCount"] = len(works_list)
+        if any(is_xhs_work(w) for w in works_list):
+            summary["sourceGuidance"] = ("小红书原帖链接必须原样使用返回的 sourceMarkdown 或完整 sourceUrl（保留全部查询参数，严禁用 noteKey/24位ID 自行拼接 /explore/<id>，无 xsec_token 会直接 404）。"
+                "缺少 sourceUrl 时使用 fallbackMarkdown / sourceSearchUrl / sourceFallbackUrl；需要独立页强核验时再用 noteKey 调用 hongyan_enrich_works（每次 1–3 篇）。遇验证或已失败请勿重试。")
         summary["topWorks"] = compact_works_preview(works_list, limit=10)
         if action in ("search_sample", "current_page", "author_overview") and works_list:
             # topWorks is already the likes view; only add works it does not show.
@@ -1570,6 +1720,20 @@ def build_compact_result(action, slug, reply, out_dir=None, should_persist=True)
     if action == "status":
         summary["helper"] = helper_diagnostics()
         if ok:
+            # The extension deliberately strips query strings from tab listings.
+            # A detail tab is selectable by ID; its stripped URL is not a share.
+            if isinstance(data.get("openPlatformTabs"), list):
+                tabs = [dict(tab) for tab in data["openPlatformTabs"]]
+                for tab in tabs:
+                    if is_xhs_work(tab) and tab.get("pageKind") == "detail":
+                        tab.pop("url", None)
+                data = {**data, "openPlatformTabs": tabs}
+            if data.get("helperUpdateAvailable") and data.get("latestHelperVersion"):
+                summary["upgradeHint"] = (
+                    f"检测到本机红研 AI 连接助手有新版 v{data['latestHelperVersion']}（当前 v{data.get('helperVersion') or '未知'}）。"
+                    "PyPI 安装用户运行 `pip install -U hongyan-mcp`（uvx 用户运行 `uvx --refresh hongyan-mcp`）；"
+                    "插件安装包用户请在红研「设置 → AI Agent 连接」点击一键更新助手并把升级指引粘贴给当前 AI 工具，完成后重启客户端。"
+                )
             summary["data"] = data
     elif action == "task_status" and data:
         summary["task"] = {key: data[key] for key in ("taskId", "kind", "createdAt") if key in data}
@@ -1581,6 +1745,8 @@ def execute_command(action, payload=None, out_dir=None, slug="", runtime_dir=Non
     capability = None
     if action == "search_sample" and payload.get("sort") not in (None, "auto"):
         capability = "searchPools"
+    elif action == "work_enrich" and payload.get("sourceLinks"):
+        capability = "sourceLinks"
     elif action in ("current_page", "work_enrich") and (payload.get("images") or payload.get("ocr")):
         capability = "imageEvidence"
     elif action == "library_read" and (payload.get("id") or payload.get("cursor")):
@@ -1690,6 +1856,7 @@ def build_parser():
     p_enrich.add_argument("--asr-quote-id", help="本批费用报价 costEstimate.quoteId，与 --confirm-cloud-asr 一起使用")
     p_enrich.add_argument("--confirm-cloud-asr", action="store_true", help="整批超出自动放行预算时确认执行云端语音转录")
     p_enrich.add_argument("--out", help="自定义落盘目录")
+    p_enrich.add_argument("--source-links", action="store_true", help="在独立后台页获取并核验小红书分享链接，限 1–3 篇")
     p_enrich.add_argument("--images", action="store_true", help="保存指定小红书作品的原图证据，最多 3 篇")
     p_enrich.add_argument("--ocr", action="store_true", help="保存图页并用已就绪的本地助手识别文字")
 
@@ -1813,6 +1980,7 @@ def main(argv=None):
                     "transcript": bool(args.transcript),
                     "asrMode": args.asr,
                     "confirmCloudAsr": bool(args.confirm_cloud_asr),
+                    **({"sourceLinks": True} if args.source_links else {}),
                     **({"images": True, "ocr": args.ocr} if args.images or args.ocr else {}),
                     **({"asrQuoteId": args.asr_quote_id} if args.asr_quote_id else {}),
                 },
