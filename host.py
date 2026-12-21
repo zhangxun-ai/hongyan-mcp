@@ -24,7 +24,7 @@ import time
 
 HOST_NAME = "com.hongyan.agent"
 PROTOCOL_VERSION = 1
-HELPER_VERSION = "2026.12.21.1"
+HELPER_VERSION = "2026.12.21.2"
 HELPER_CAPABILITIES = ("asrQuoteId", "xhsSessionShare", "selfUpdate")
 MANAGED_UPDATE_FILES = ("host.py", "cli.py", "mcp_server.py", "SKILL.md", "README.md")
 MAX_UPDATE_FILE_BYTES = 512 * 1024
@@ -248,7 +248,7 @@ def _mcp_diagnostics(home, clients):
     mapping = {
         "codex": home / ".codex/config.toml",
         "claude": home / ".claude.json",
-        "workbuddy": home / ".workbuddy/.mcp.json",
+        "workbuddy": home / ".workbuddy/mcp.json",
         "antigravity": home / ".gemini/config/mcp_config.json",
         "cursor": home / ".cursor/mcp.json",
         "windsurf": home / ".codeium/windsurf/mcp_config.json",

@@ -3,7 +3,7 @@
   "name": "io.github.zhangxun-ai/hongyan-mcp",
   "title": "Hongyan (Xiaohongshu & Douyin Research MCP)",
   "description": "Local stdio MCP server for Xiaohongshu & Douyin research, transcripts & comments via your browser.",
-  "version": "2026.12.21.1",
+  "version": "2026.12.21.2",
   "repository": {
     "url": "https://github.com/zhangxun-ai/hongyan-mcp",
     "source": "github"
@@ -13,7 +13,7 @@
     {
       "registryType": "pypi",
       "identifier": "hongyan-mcp",
-      "version": "2026.12.21.1",
+      "version": "2026.12.21.2",
       "transport": {
         "type": "stdio"
       }

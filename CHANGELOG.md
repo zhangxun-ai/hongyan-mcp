@@ -2,6 +2,11 @@
 
 All notable changes to `hongyan-mcp` are documented in this file.
 
+## [2026.12.21.2] - 2026-12-21
+
+### Fixed
+- **WorkBuddy MCP Config Path**: Write and diagnose `~/.workbuddy/mcp.json` (the active WorkBuddy MCP config file) instead of `~/.workbuddy/.mcp.json`, while keeping legacy `.mcp.json` synchronized if already present.
+
 ## [2026.12.21.1] - 2026-12-21
 
 ### Fixed

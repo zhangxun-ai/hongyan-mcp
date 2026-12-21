@@ -141,7 +141,7 @@ args = ["/path/to/hongyan-mcp/mcp_server.py"]
 </details>
 
 <details>
-<summary><b>WorkBuddy (<code>~/.workbuddy/.mcp.json</code>)</b></summary>
+<summary><b>WorkBuddy (<code>~/.workbuddy/mcp.json</code>)</b></summary>
 
 ```json
 {

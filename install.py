@@ -134,7 +134,9 @@ def client_targets(selected_clients, home=None, with_mcp=False, system=None, env
     if "claude" in chosen and with_mcp:
         mcp_configs.append(home / ".claude.json")
     if "workbuddy" in chosen:
-        mcp_configs.append(home / ".workbuddy/.mcp.json")
+        mcp_configs.append(home / ".workbuddy/mcp.json")
+        if (home / ".workbuddy/.mcp.json").exists():
+            mcp_configs.append(home / ".workbuddy/.mcp.json")
         if (home / ".codebuddy").exists():
             mcp_configs.append(home / ".codebuddy/mcp.json")
     if "antigravity" in chosen:

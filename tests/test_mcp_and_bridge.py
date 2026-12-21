@@ -350,6 +350,17 @@ class TestXiaohongshuLinksAndSilentUpdate(unittest.TestCase):
             host.validate_update({"format": 1, "version": "2026.12.22.1", "sha256": "0" * 64, "signature": "AAAA", "files": {}})
         self.assertEqual(ctx.exception.code, "AGENT_UPDATE_INVALID")
 
+    def test_workbuddy_mcp_config_uses_mcp_json(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            (home / ".workbuddy").mkdir(parents=True)
+            targets = install.client_targets("workbuddy", home=home, with_mcp=True)["mcp"]
+            self.assertIn(home / ".workbuddy/mcp.json", targets)
+            self.assertNotIn(home / ".workbuddy/.mcp.json", targets)
+            diag = host.helper_diagnostics(home=home, clients=("workbuddy",))
+            wb = [row for row in diag["mcp"] if row["client"] == "workbuddy"][0]
+            self.assertEqual(wb["path"], str(home / ".workbuddy/mcp.json"))
+
 
 if __name__ == "__main__":
     unittest.main()
