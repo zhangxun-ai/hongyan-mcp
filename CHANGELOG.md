@@ -2,6 +2,16 @@
 
 All notable changes to `hongyan-mcp` are documented in this file.
 
+## [2026.12.22.13] - 2026-12-22
+
+### Added
+- **Three-Platform Core `SKILL.md` Overhaul**: Streamlined bundled `SKILL.md` for Xiaohongshu, Douyin, and Bilibili with explicit MCP-first routing, single-command CLI reference parity (`preflight --goal`, `search --sort/--mode`, `evidence` pagination/filters, `task resume/status`), prompt-injection guardrails, and creator-ready output templates.
+- **Multi-Hop Custom `SKILL.md` Self-Update Protection**: `host.py` now archives every replaced managed `SKILL.md` snapshot under `previous/<sha256>/SKILL.md` so clients jumping across multiple versions preserve user customizations safely while still auto-updating unmodified official templates.
+
+### Fixed
+- **MCP `SERVER_INSTRUCTIONS`, Prompts & Schema Hardening**: Clarified `hongyan_evidence` field descriptions (`page` for image/OCR pages vs `offset`/`limit` for rows/comments/transcripts; `atMs` for single-timestamp lookup), unbound comment mining (`transcript=false`) from transcript extraction (`comments=0`) to avoid unintended ASR charges, and aligned `CLOUD_ASR_CONFIRM_REQUIRED` / `BILLING_CHANGED` / `BUDGET_CHANGED` / `QUOTE_EXPIRED` / `ASR_RESULT_UNCERTAIN` recovery rules.
+- **Cross-Platform Diagnostics & Env Isolation**: Fixed empty `XDG_CONFIG_HOME` / `APPDATA` / `LOCALAPPDATA` handling, Windows launcher path detection (`AppData/Local/Hongyan/bin/hongyan.cmd`), explicit `home` directory isolation in `helper_diagnostics()`, and legacy `~/.workbuddy/.mcp.json` detection.
+
 ## [2026.12.22.10] - 2026-12-22
 
 ### Added

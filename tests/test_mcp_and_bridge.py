@@ -314,6 +314,7 @@ class TestRegistryMetadata(unittest.TestCase):
 
         self.assertEqual(server["version"], host.HELPER_VERSION)
         self.assertEqual(server["packages"][0]["version"], host.HELPER_VERSION)
+        self.assertLessEqual(len(server["description"]), 100)
         pyproject = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
         self.assertIn(f'version = "{host.HELPER_VERSION}"', pyproject)
 

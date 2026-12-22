@@ -2,7 +2,7 @@
 
 # 红研 MCP (`hongyan-mcp`)
 
-**零第三方依赖的小红书 & 抖音本地 stdio MCP Server —— 基于你的真实桌面浏览器会话，安全接入 Claude Code、Codex、Cursor 与 WorkBuddy。**
+**零第三方依赖的小红书、抖音 & 哔哩哔哩（B 站）本地 stdio MCP Server —— 基于你的真实桌面浏览器会话，安全接入 Claude Code、Codex、Cursor 与 WorkBuddy。**
 
 [![CI](https://github.com/zhangxun-ai/hongyan-mcp/actions/workflows/ci.yml/badge.svg)](https://github.com/zhangxun-ai/hongyan-mcp/actions/workflows/ci.yml)
 [![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
@@ -18,7 +18,7 @@
 
 ## 为什么选择红研 MCP？
 
-传统小红书 / 抖音采集脚本往往要求提取明文 Cookie、折腾 Docker + Playwright 无头浏览器，或者依赖脆弱的私有签名逆向：不仅环境配置复杂、接口隔三差五失效，还极易触发风控验证，且会把大量脏 JSON 直接灌爆 Agent 上下文。
+传统小红书 / 抖音 / B 站采集脚本往往要求提取明文 Cookie、折腾 Docker + Playwright 无头浏览器，或者依赖脆弱的私有签名逆向：不仅环境配置复杂、接口隔三差五失效，还极易触发风控验证，且会把大量脏 JSON 直接灌爆 Agent 上下文。
 
 **`hongyan-mcp`** 选择了一条更安全、专为 Coding Agent 与深度调研设计的工程路径：通过 Chrome Native Messaging（`com.hongyan.agent`）与本机私有通道，直接连接你正在使用的桌面浏览器中的 **[红研（Hongyan）浏览器扩展](https://extensions.zhangxun.org/hongyan/)**。
 
@@ -115,10 +115,10 @@ hongyan doctor
 | 工具名 | 执行范围 | 只读 | 核心用途 |
 | --- | --- | :---: | --- |
 | `hongyan_preflight` | 离线（0 请求） | ✅ | 复杂调研前置能力预检；遇到无法核验的目标（如商品逐日销量榜）直接返回 `unsupported`，杜绝 AI 编造数据 |
-| `hongyan_status` | 本机 IPC | ✅ | 检查扩展连接、专业版状态、本地 Whisper / 云转录自动放行上限，以及当前已打开的小红书/抖音标签页 |
-| `hongyan_read_current_page` | 当前标签页 | ✅ | 直读已打开的小红书/抖音列表、主页或详情页数据并落盘（可选保存原图与本机 OCR） |
+| `hongyan_status` | 本机 IPC | ✅ | 检查扩展连接、专业版状态、本地 Whisper / 云转录自动放行上限，以及当前已打开的小红书/抖音/B 站标签页 |
+| `hongyan_read_current_page` | 当前标签页 | ✅ | 直读已打开的小红书/抖音/B 站列表、主页或详情页数据并落盘（可选保存原图与本机 OCR，保留 B 站分集 `?p=2`） |
 | `hongyan_search_sample` | 后台标签页 | ✅ | 关键词小样本/双池采样（默认综合池 8 篇，最高 80 篇），保留指标精确度口径 |
-| `hongyan_keyword_suggest` | 可见搜索页 | ✅ | 读取小红书/抖音搜索框原生下拉长尾联想词（可选 A–Z 展开） |
+| `hongyan_keyword_suggest` | 可见搜索页 | ✅ | 读取小红书/抖音/B 站搜索框原生下拉长尾联想词（可选 A–Z 展开） |
 | `hongyan_author_overview` | 博主主页 | ✅ | 读取博主公开主页作品样本与红研确定性统计（点赞中位数、有效分母、10 万赞数与发布时间） |
 | `hongyan_enrich_works` | 单批 ≤10 篇 | ❌* | 补采完整正文、评论（0–100 条）、视频逐字稿（本地 Whisper 或预算门禁云转录），自动编译 `digest.md` + `gaps` |
 | `hongyan_evidence` | 离线（0 请求） | ✅ | 按日期区间、粉丝阈值（精确值或保守上界 `allowApproximateBounds`）、来源一致性、`rankBy`、图页、毫秒口播与评论父链精确回查本地落盘 |
@@ -126,7 +126,7 @@ hongyan doctor
 | `hongyan_resume_task` | 断点任务 | ❌* | 冷静期结束完成验证，或确认云转录报价（`asrQuoteId`）后，按 `taskId` 从断点续跑 |
 | `hongyan_task_status` | 扩展本地库 | ✅ | 查询补采任务进度、已保存作品、逐项失败原因及计费状态，避免重复提交收费任务 |
 
-*\* `hongyan_enrich_works` 与 `hongyan_resume_task` 标注 `readOnlyHint: false` 仅因涉及落盘产物写入或经用户确认后的云转录计费，绝不会对小红书/抖音账号执行发帖、评论、点赞等写操作。*
+*\* `hongyan_enrich_works` 与 `hongyan_resume_task` 标注 `readOnlyHint: false` 仅因涉及落盘产物写入或经用户确认后的云转录计费，绝不会对小红书/抖音/B 站账号执行发帖、评论、点赞等写操作。*
 
 ---
 

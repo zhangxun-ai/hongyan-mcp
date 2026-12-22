@@ -1,9 +1,9 @@
 {
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.zhangxun-ai/hongyan-mcp",
-  "title": "Hongyan (Xiaohongshu & Douyin Research MCP)",
-  "description": "Local stdio MCP server for Xiaohongshu & Douyin research, transcripts & comments via your browser.",
-  "version": "2026.12.22.10",
+  "title": "Hongyan (Xiaohongshu, Douyin & Bilibili MCP)",
+  "description": "Local stdio MCP server for Xiaohongshu, Douyin & Bilibili research, transcripts & comments.",
+  "version": "2026.12.22.13",
   "repository": {
     "url": "https://github.com/zhangxun-ai/hongyan-mcp",
     "source": "github"
@@ -13,7 +13,7 @@
     {
       "registryType": "pypi",
       "identifier": "hongyan-mcp",
-      "version": "2026.12.22.10",
+      "version": "2026.12.22.13",
       "transport": {
         "type": "stdio"
       }

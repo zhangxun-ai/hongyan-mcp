@@ -24,7 +24,7 @@ import time
 
 HOST_NAME = "com.hongyan.agent"
 PROTOCOL_VERSION = 1
-HELPER_VERSION = "2026.12.22.10"
+HELPER_VERSION = "2026.12.22.13"
 HELPER_CAPABILITIES = ("asrQuoteId", "xhsSessionShare", "selfUpdate", "asyncCancel", "orderedCancel")
 MANAGED_UPDATE_FILES = ("host.py", "cli.py", "mcp_server.py", "SKILL.md", "README.md")
 MAX_UPDATE_FILE_BYTES = 512 * 1024
@@ -229,9 +229,10 @@ def _mcp_server_entry_state(client, path):
                     return "configured" if isinstance(entry, dict) and entry.get("command") else "invalid"
                 return "not_registered"
             except ImportError:
-                if re.search(r"(?m)^\s*\[mcp_servers\.hongyan\]\s*(?:#.*)?$", raw):
-                    return "configured"
-                return "not_registered"
+                match = re.search(r"(?ms)^\s*\[mcp_servers\.hongyan\]\s*(?:#.*)?\n(.*?)(?=^\s*\[|\Z)", raw)
+                if not match:
+                    return "not_registered"
+                return "configured" if re.search(r"(?m)^\s*command\s*=", match.group(1)) else "invalid"
         parsed = json.loads(raw)
         servers = parsed.get("mcpServers") if isinstance(parsed, dict) else None
         if not isinstance(servers, dict) or "hongyan" not in servers:
@@ -242,9 +243,21 @@ def _mcp_server_entry_state(client, path):
         return "unreadable"
 
 
-def _mcp_diagnostics(home, clients):
+def _platform_app_config_dir(home, system=None, env=None, use_env=True):
+    system = system or sys.platform
+    env = env if env is not None else (os.environ if use_env else {})
+    if system == "darwin":
+        return home / "Library/Application Support"
+    if system == "win32":
+        raw = env.get("APPDATA") or ""
+        return Path(raw) if raw.strip() else (home / "AppData/Roaming")
+    raw = env.get("XDG_CONFIG_HOME") or ""
+    return Path(raw) if raw.strip() else (home / ".config")
+
+
+def _mcp_diagnostics(home, clients, use_env=True):
     rows = []
-    app_dir = (home / "Library/Application Support") if sys.platform == "darwin" else (Path(os.environ.get("APPDATA", home / "AppData/Roaming")) if sys.platform == "win32" else Path(os.environ.get("XDG_CONFIG_HOME", home / ".config")))
+    app_dir = _platform_app_config_dir(home, use_env=use_env)
     mapping = {
         "codex": home / ".codex/config.toml",
         "claude": home / ".claude.json",
@@ -260,15 +273,32 @@ def _mcp_diagnostics(home, clients):
             continue
         path = mapping[client]
         rows.append({"client": client, "path": str(path), "state": _mcp_server_entry_state(client, path)})
+        if client == "workbuddy" and _safe_exists(home / ".workbuddy/.mcp.json"):
+            legacy_wb = home / ".workbuddy/.mcp.json"
+            rows.append({"client": "workbuddy-legacy", "path": str(legacy_wb), "state": _mcp_server_entry_state("workbuddy", legacy_wb)})
         if client == "workbuddy" and _safe_exists(home / ".codebuddy"):
             cb_path = home / ".codebuddy/mcp.json"
             rows.append({"client": "codebuddy", "path": str(cb_path), "state": _mcp_server_entry_state("workbuddy", cb_path)})
     return rows
 
 
-def helper_diagnostics(home=None, clients=("codex", "claude", "workbuddy")):
+def helper_diagnostics(home=None, clients=None):
     """Compare files only. Host discovery and a successful read require a live client."""
+    use_env = home is None
     resolved_home = Path(home or Path.home())
+    if clients is None:
+        detected = ["codex", "claude", "workbuddy"]
+        app_dir = _platform_app_config_dir(resolved_home, use_env=use_env)
+        for name, probes in (
+            ("antigravity", (resolved_home / ".gemini/config", resolved_home / ".gemini/antigravity")),
+            ("cursor", (resolved_home / ".cursor",)),
+            ("windsurf", (resolved_home / ".codeium/windsurf",)),
+            ("trae", (app_dir / "Trae",)),
+            ("claude-desktop", (app_dir / "Claude",)),
+        ):
+            if any(_safe_exists(probe) for probe in probes):
+                detected.append(name)
+        clients = tuple(detected)
     package = Path(__file__).resolve().with_name("SKILL.md")
     try:
         expected = hashlib.sha256(package.read_bytes()).hexdigest()
@@ -295,12 +325,17 @@ def helper_diagnostics(home=None, clients=("codex", "claude", "workbuddy")):
             "unknown": "随包技能不可读，请检查助手安装。",
         }[state]
         rows.append(row)
-    cli_bin = resolved_home / ".local/bin" / ("hongyan.cmd" if os.name == "nt" else "hongyan")
+    if os.name == "nt":
+        local_raw = (os.environ.get("LOCALAPPDATA") or "") if use_env else ""
+        local_app = Path(local_raw) if local_raw.strip() else (resolved_home / "AppData/Local")
+        cli_bin = local_app / "Hongyan/bin/hongyan.cmd"
+    else:
+        cli_bin = resolved_home / ".local/bin/hongyan"
     path_entries = {str(Path(p).expanduser()) for p in os.environ.get("PATH", "").split(os.pathsep) if p}
     return {"version": HELPER_VERSION, "protocolVersion": PROTOCOL_VERSION,
             "capabilities": list(HELPER_CAPABILITIES), "skillPath": str(package),
             "skillSha256": expected, "skills": rows,
-            "mcp": _mcp_diagnostics(resolved_home, clients),
+            "mcp": _mcp_diagnostics(resolved_home, clients, use_env=use_env),
             "launcher": {"path": str(cli_bin), "exists": _safe_is_file(cli_bin),
                          "inPath": str(cli_bin.parent) in path_entries}}
 
@@ -776,12 +811,42 @@ class AgentBridgeHost:
                 if _safe_is_symlink(dest):
                     raise UpdateError("AGENT_UPDATE_UNSUPPORTED", "检测到符号链接文件，拒绝自动覆盖。")
             old_skill_path = install_dir / "SKILL.md"
+            old_skill_bytes = None
             old_skill_sha = None
+            known_old_shas = set()
             if _safe_is_file(old_skill_path) and not _safe_is_symlink(old_skill_path):
                 try:
-                    old_skill_sha = hashlib.sha256(old_skill_path.read_bytes()).hexdigest()
+                    old_skill_bytes = old_skill_path.read_bytes()
+                    old_skill_sha = hashlib.sha256(old_skill_bytes).hexdigest()
+                    known_old_shas.add(old_skill_sha)
                 except OSError:
-                    old_skill_sha = None
+                    pass
+            archive_dir = install_dir / "previous"
+            if _safe_exists(archive_dir) and not _safe_is_symlink(archive_dir):
+                try:
+                    for archived in archive_dir.glob("*/SKILL.md"):
+                        if (re.fullmatch(r"[a-f0-9]{64}", archived.parent.name)
+                                and not _safe_is_symlink(archived.parent)
+                                and _safe_is_file(archived) and not _safe_is_symlink(archived)):
+                            try:
+                                known_old_shas.add(hashlib.sha256(archived.read_bytes()).hexdigest())
+                            except OSError:
+                                pass
+                except OSError:
+                    pass
+            # Archive the superseded bundled SKILL.md so staggered multi-hop updates
+            # (v1 -> v2 -> v3) still recognize unmodified client copies on v1.
+            if old_skill_bytes and old_skill_sha and old_skill_bytes != decoded["SKILL.md"] and not _safe_is_symlink(archive_dir):
+                try:
+                    archive_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+                    slot = archive_dir / old_skill_sha
+                    if not _safe_is_symlink(slot):
+                        slot.mkdir(parents=True, exist_ok=True, mode=0o700)
+                        archived_skill = slot / "SKILL.md"
+                        if not _safe_exists(archived_skill) and not _safe_is_symlink(archived_skill):
+                            _atomic_write_bytes(archived_skill, old_skill_bytes, mode=0o644)
+                except OSError:
+                    pass
             # Replace companion files first and host.py last so the on-disk version
             # advances only after every managed file is atomically in place.
             write_order = ("cli.py", "mcp_server.py", "SKILL.md", "README.md", "host.py")
@@ -789,7 +854,7 @@ class AgentBridgeHost:
                 mode = 0o600 if name.endswith(".py") else 0o644
                 _atomic_write_bytes(install_dir / name, decoded[name], mode=mode)
             updated_skills = []
-            if old_skill_sha:
+            if known_old_shas:
                 user_home = Path(home or Path.home())
                 new_skill_bytes = decoded["SKILL.md"]
                 for _client, skill_path in skill_targets(user_home, ("codex", "claude", "workbuddy", "antigravity")):
@@ -797,7 +862,7 @@ class AgentBridgeHost:
                         continue
                     try:
                         current_sha = hashlib.sha256(skill_path.read_bytes()).hexdigest()
-                        if current_sha == old_skill_sha:
+                        if current_sha in known_old_shas:
                             _atomic_write_bytes(skill_path, new_skill_bytes, mode=0o644)
                             updated_skills.append(str(skill_path))
                     except OSError:

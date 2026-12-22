@@ -2,7 +2,7 @@
 
 # Hongyan MCP (`hongyan-mcp`)
 
-**Zero-dependency local stdio MCP server for Xiaohongshu (RedNote) and Douyin content research — powered by your real desktop browser session.**
+**Zero-dependency local stdio MCP server for Xiaohongshu (RedNote), Douyin, and Bilibili content research — powered by your real desktop browser session.**
 
 [![CI](https://github.com/zhangxun-ai/hongyan-mcp/actions/workflows/ci.yml/badge.svg)](https://github.com/zhangxun-ai/hongyan-mcp/actions/workflows/ci.yml)
 [![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
@@ -22,7 +22,7 @@
 
 ## Why Hongyan MCP?
 
-Most Xiaohongshu (RedNote) and Douyin scrapers ask you to dump raw browser cookies, run fragile headless Playwright/Docker stacks, or rely on reverse-engineered private signatures that break overnight and risk account bans.
+Most Xiaohongshu (RedNote), Douyin, and Bilibili scrapers ask you to dump raw browser cookies, run fragile headless Playwright/Docker stacks, or rely on reverse-engineered private signatures that break overnight and risk account bans.
 
 **`hongyan-mcp`** takes a fundamentally safer, agent-native approach: it bridges **Claude Code**, **OpenAI Codex**, **Cursor**, **Windsurf**, **Antigravity**, and **WorkBuddy** directly to your **real desktop browser** via Chrome Native Messaging (`com.hongyan.agent`) and the [Hongyan browser extension](https://extensions.zhangxun.org/hongyan/).
 
@@ -181,10 +181,10 @@ All 11 tools ship with strict JSON Schema validation, MCP `2025-11-25` / `2025-0
 | Tool | Scope | Read-Only | What It Does |
 | --- | --- | :---: | --- |
 | `hongyan_preflight` | Offline (0 requests) | ✅ | Checks capability boundaries before online sampling; stops hallucinated goals like daily product sales rankings (`unsupported`). |
-| `hongyan_status` | Local IPC | ✅ | Inspects extension connection, Pro status, local Whisper / cloud ASR budget thresholds, and open Xiaohongshu/Douyin tabs. |
-| `hongyan_read_current_page` | Active browser tab | ✅ | Extracts already-loaded feed, search, profile, or detail data from the current tab (optional original images & local OCR). |
-| `hongyan_search_sample` | Background tab | ✅ | Samples Xiaohongshu or Douyin keyword search results (`general`, `top`, `dual`, up to 80 items) with metric precision tags. |
-| `hongyan_keyword_suggest` | Visible search tab | ✅ | Reads native Xiaohongshu/Douyin search dropdown autocomplete suggestions (optional A–Z expansion). |
+| `hongyan_status` | Local IPC | ✅ | Inspects extension connection, Pro status, local Whisper / cloud ASR budget thresholds, and open Xiaohongshu/Douyin/Bilibili tabs. |
+| `hongyan_read_current_page` | Active browser tab | ✅ | Extracts already-loaded feed, search, profile, or detail data from the current tab (optional original images & local OCR; Bilibili multi-part `?p=2` aware). |
+| `hongyan_search_sample` | Background tab | ✅ | Samples Xiaohongshu, Douyin, or Bilibili keyword search results (`general`, `top`, `dual`, up to 80 items) with metric precision tags. |
+| `hongyan_keyword_suggest` | Visible search tab | ✅ | Reads native Xiaohongshu/Douyin/Bilibili search dropdown autocomplete suggestions (optional A–Z expansion). |
 | `hongyan_author_overview` | Profile tab | ✅ | Reads a creator's public works and deterministic stats (median likes, valid denominator, 100k+ count, publish dates). |
 | `hongyan_enrich_works` | Up to 10 works | ❌* | Fetches full post bodies, comments (0–100), video transcripts (local Whisper or quote-gated cloud ASR), and writes `digest.md` + `gaps`. |
 | `hongyan_evidence` | Offline (0 requests) | ✅ | Queries saved `.hongyan/runs/` by date range, follower threshold (`exact` or conservative `allowApproximateBounds`), source verification, ranking, OCR pages, millisecond transcripts, and comment parent threads. |
@@ -192,7 +192,7 @@ All 11 tools ship with strict JSON Schema validation, MCP `2025-11-25` / `2025-0
 | `hongyan_resume_task` | Checkpointed task | ❌* | Resumes a paused task by `taskId` after captcha cooldown (`retryAt`) or after confirming a cloud ASR quote (`asrQuoteId`). |
 | `hongyan_task_status` | Local extension DB | ✅ | Inspects task progress, saved works, per-item failures, and billing/quote status before retrying. |
 
-*\* `hongyan_enrich_works` and `hongyan_resume_task` are marked `readOnlyHint: false` only because they may create local run artifacts or invoke user-authorized cloud ASR billing after explicit quote confirmation; they never post, comment, like, or modify anything on Xiaohongshu or Douyin.*
+*\* `hongyan_enrich_works` and `hongyan_resume_task` are marked `readOnlyHint: false` only because they may create local run artifacts or invoke user-authorized cloud ASR billing after explicit quote confirmation; they never post, comment, like, or modify anything on Xiaohongshu, Douyin, or Bilibili.*
 
 ---
 
