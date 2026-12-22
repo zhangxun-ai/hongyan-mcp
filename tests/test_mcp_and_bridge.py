@@ -47,8 +47,22 @@ class TestMcpProtocol(unittest.TestCase):
             self.assertIn("outputSchema", tool)
             ann = tool.get("annotations")
             self.assertIsInstance(ann, dict, f"Missing annotations on {tool['name']}")
-            for key in ("title", "readOnlyHint", "destructiveHint", "idempotentHint", "openWorldHint"):
+            for key in ("readOnlyHint", "destructiveHint", "idempotentHint", "openWorldHint"):
                 self.assertIn(key, ann, f"Missing annotation {key} on {tool['name']}")
+            expected_ro = tool["name"] in {"hongyan_status", "hongyan_preflight", "hongyan_task_status", "hongyan_evidence"}
+            self.assertIs(ann["readOnlyHint"], expected_ro, tool["name"])
+            self.assertIs(ann["destructiveHint"], False, tool["name"])
+
+        init_25 = mcp_server.handle_rpc(
+            {"jsonrpc": "2.0", "id": 10, "method": "initialize", "params": {"protocolVersion": "2025-11-25"}},
+            state={},
+        )["result"]
+        self.assertIn("instructions", init_25)
+        self.assertTrue({"tools", "prompts", "resources"}.issubset(init_25["capabilities"].keys()))
+        prompts = mcp_server.handle_rpc({"jsonrpc": "2.0", "id": 11, "method": "prompts/list"}, state=state)["result"]["prompts"]
+        self.assertEqual(len(prompts), 4)
+        templates = mcp_server.handle_rpc({"jsonrpc": "2.0", "id": 12, "method": "resources/templates/list"}, state=state)["result"]
+        self.assertEqual(templates, {"resourceTemplates": []})
 
         legacy_state = {"protocol": "2024-11-05"}
         legacy_resp = mcp_server.handle_rpc({"jsonrpc": "2.0", "id": 3, "method": "tools/list"}, state=legacy_state)
@@ -346,6 +360,8 @@ class TestXiaohongshuLinksAndSilentUpdate(unittest.TestCase):
 
     def test_self_update_rejects_unsigned_payload(self):
         self.assertIn("selfUpdate", host.HELPER_CAPABILITIES)
+        self.assertIn("asyncCancel", host.HELPER_CAPABILITIES)
+        self.assertIn("orderedCancel", host.HELPER_CAPABILITIES)
         with self.assertRaises(host.UpdateError) as ctx:
             host.validate_update({"format": 1, "version": "2026.12.22.1", "sha256": "0" * 64, "signature": "AAAA", "files": {}})
         self.assertEqual(ctx.exception.code, "AGENT_UPDATE_INVALID")

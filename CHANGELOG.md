@@ -2,6 +2,17 @@
 
 All notable changes to `hongyan-mcp` are documented in this file.
 
+## [2026.12.22.10] - 2026-12-22
+
+### Added
+- **MCP 2025-11-25 Full Capabilities & Context Efficiency**: Added `initialize.instructions`, `prompts/list` & `prompts/get` (4 workflow templates), `resources/list` / `resources/read` / `resources/templates/list`, real-time `notifications/progress` heartbeats (preventing 60s client idle timeouts), non-blocking concurrent control messages (`ping` / `notifications/cancelled` while long tasks run), and inline `digestPreview` for small batches (~31.5% lower tool schema + instruction context footprint).
+- **Ordered Cancellation & Transport Isolation (`asyncCancel` / `orderedCancel`)**: Per-host isolated maildrop directories, pre-registered cancel tracking, and immediate end-to-end cancellation across Unix Socket, Windows TCP, and filesystem fallback transports (including EOF, Ctrl+C, and request timeout).
+
+### Fixed
+- **Windows UTF-8 Stdio & Diagnostics Safety**: Forced UTF-8 stdio pipes across `mcp_server.py`, `cli.py`, and `host.py` so Chinese text and emoji never break under Windows CP936 / CP1252 locales.
+- **Strict Local Evidence & Security Boundaries**: Hardened `read_run_evidence` and `list_recent_runs` against symlinks, hardlinks, Windows junctions/reparse points, TOCTOU directory swaps, oversized files, and read-only working directory fallbacks; preserved strict `exact` / `approximate` / `lowerBound` / `unknown` metric precision rules.
+- **Accurate Tool Annotations & Light Defaults**: Aligned `readOnlyHint` honestly with local receipt persistence, defaulted search sampling to lightweight single-pool (`limit=8`), and improved Chromium Native Messaging registration diagnostics.
+
 ## [2026.12.21.2] - 2026-12-21
 
 ### Fixed

@@ -8,6 +8,7 @@ agents never overflow their context window.
 """
 import argparse
 from collections import Counter
+from contextlib import contextmanager
 import csv
 from datetime import date, datetime, timedelta, timezone
 import hashlib
@@ -24,10 +25,10 @@ import time
 from urllib.parse import parse_qs, urlencode, urlsplit
 
 try:
-    from host import HELPER_VERSION, PROTOCOL_VERSION, endpoint_paths, helper_diagnostics, recv_line_json, send_line_json
+    from host import HELPER_VERSION, PROTOCOL_VERSION, default_runtime_dir, endpoint_paths, helper_diagnostics, send_line_json
 except ImportError:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
-    from host import HELPER_VERSION, PROTOCOL_VERSION, endpoint_paths, helper_diagnostics, recv_line_json, send_line_json
+    from host import HELPER_VERSION, PROTOCOL_VERSION, default_runtime_dir, endpoint_paths, helper_diagnostics, send_line_json
 
 DEFAULT_SEARCH_LIMIT = 8
 DEFAULT_SEARCH_SORT = "general"
@@ -108,7 +109,9 @@ def normalize_platform(value):
         return "xiaohongshu"
     if raw in ("dy", "douyin", "抖音"):
         return "douyin"
-    raise BridgeError("INVALID_PLATFORM", "平台仅支持 xhs（小红书）或 douyin（抖音）")
+    if raw in ("bili", "bilibili", "b站", "哔哩哔哩"):
+        return "bilibili"
+    raise BridgeError("INVALID_PLATFORM", "平台仅支持 xhs、douyin 或 bilibili")
 
 
 def research_preflight(goal, platform=None):
@@ -133,56 +136,199 @@ def _safe_is_file(path):
         return False
 
 
-def call_bridge_fs(meta, request_body, timeout_seconds):
+def _native_manifest_paths():
+    if sys.platform == "darwin":
+        base = Path.home() / "Library/Application Support"
+        names = ("Google/Chrome", "Microsoft Edge", "BraveSoftware/Brave-Browser", "Chromium")
+    elif sys.platform.startswith("linux"):
+        base = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
+        names = ("google-chrome", "microsoft-edge", "BraveSoftware/Brave-Browser", "chromium")
+    else:
+        return ()
+    return tuple(base / name / "NativeMessagingHosts/com.hongyan.agent.json" for name in names)
+
+
+def _has_native_manifest():
+    if sys.platform == "win32":
+        try:
+            import winreg
+            for sub in (
+                r"Software\Google\Chrome\NativeMessagingHosts\com.hongyan.agent",
+                r"Software\Microsoft\Edge\NativeMessagingHosts\com.hongyan.agent",
+                r"Software\BraveSoftware\Brave-Browser\NativeMessagingHosts\com.hongyan.agent",
+                r"Software\Chromium\NativeMessagingHosts\com.hongyan.agent",
+            ):
+                try:
+                    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, sub):
+                        return True
+                except OSError:
+                    continue
+        except Exception:
+            return None
+        return False
+    return any(_safe_is_file(p) for p in _native_manifest_paths())
+
+
+def _offline_bridge_hint():
+    registered = _has_native_manifest()
+    guard = "请勿由 Agent 自行通过系统命令启动浏览器或打开网页。"
+    if registered is False:
+        return "未在常用位置检测到红研连接助手注册信息。请用户在「红研设置 → AI Agent 连接」核对状态，尚未安装时下载并运行一键安装脚本，完成后重启当前 AI 客户端。" + guard
+    prefix = "检测到助手注册信息" if registered else "暂时无法核对助手注册信息"
+    return prefix + "，当前未连上浏览器。请用户确认装有红研的浏览器窗口已打开，并在「红研设置 → AI Agent 连接」确认开关已开启。" + guard
+
+
+def fallback_runs_dir(runtime_dir=None):
+    base = Path(runtime_dir).expanduser() if runtime_dir else default_runtime_dir()
+    return base.parent.resolve() / base.name / "runs"
+
+
+def validate_charge_options(payload, *, resume):
+    confirm = payload.get("confirmCloudAsr", False)
+    quote = payload.get("asrQuoteId")
+    if not isinstance(confirm, bool) or confirm != ("asrQuoteId" in payload):
+        raise BridgeError("INVALID_INPUT", "云端转录须同时给出明确确认与原报价编号。")
+    if not confirm:
+        return
+    if (not isinstance(quote, str) or not quote.strip() or payload.get("retryFailed")
+            or not resume and (payload.get("transcript") is not True or payload.get("asrMode") == "local")):
+        raise BridgeError("INVALID_INPUT", "云端转录确认须同时提供原报价编号，不能与本地转录或补失败混用。")
+
+
+def _check_cancel(event):
+    if event is not None and event.is_set():
+        raise BridgeError("CANCELLED", "请求已取消", {"status": "cancelled"})
+
+
+def _wait_tick(event, started, deadline, last_progress, on_progress):
+    _check_cancel(event)
+    now = time.monotonic()
+    if now >= deadline:
+        raise TimeoutError()
+    if on_progress and now - last_progress >= 4:
+        on_progress(now - started)
+        return now
+    return last_progress
+
+
+def _recv_line_json_cancellable(conn, timeout_seconds, cancel_event=None, on_progress=None):
+    buf = bytearray()
+    started = last_progress = time.monotonic()
+    deadline = started + timeout_seconds
+    limit = 16 * 1024 * 1024
+    while len(buf) <= limit:
+        last_progress = _wait_tick(cancel_event, started, deadline, last_progress, on_progress)
+        conn.settimeout(max(.001, min(.2, deadline - time.monotonic())))
+        try:
+            chunk = conn.recv(65536)
+        except socket.timeout:
+            continue
+        if not chunk:
+            raise ValueError("incomplete bridge response")
+        data, end, _ = chunk.partition(b"\n")
+        buf.extend(data)
+        if end and len(buf) <= limit:
+            return json.loads(buf.decode("utf-8"))
+    raise ValueError("oversize bridge response")
+
+
+def _request_stop(meta, body, cause, *, via_fs=False):
+    if body["action"] == "bridge_cancel":
+        return BridgeError("CANCEL_NOT_DELIVERED", "未收到助手取消回执")
+    acknowledged = False
+    if "orderedCancel" in meta.get("helperCapabilities", ()):
+        cancel = {
+            "protocolVersion": PROTOCOL_VERSION, "token": meta["token"],
+            "requestId": secrets.token_hex(16), "action": "bridge_cancel",
+            "payload": {"requestId": body["requestId"]}, "timeoutSeconds": 1,
+        }
+        try:
+            ack = (call_bridge_fs(meta, cancel, 1) if via_fs else _socket_request(meta, cancel))
+            acknowledged = (isinstance(ack, dict) and ack.get("ok") is True
+                            and ack.get("requestId") == body["requestId"]
+                            and ack.get("status") in ("cancel_requested", "not_pending"))
+        except (OSError, ValueError, BridgeError):
+            pass
+    if not acknowledged:
+        return BridgeError("CANCEL_NOT_DELIVERED", "未确认取消已送达，请核对任务状态和账单，勿重复提交。",
+                           {"status": "unknown"})
+    if isinstance(cause, TimeoutError):
+        return BridgeError("REQUEST_TIMEOUT", "等待红研响应超时，已请求取消，请核对任务状态")
+    if isinstance(cause, (KeyboardInterrupt, BridgeError)):
+        return BridgeError("CANCELLED", "已请求取消，已提交的转录请核对任务状态和账单。", {"status": "cancelled"})
+    return BridgeError("BRIDGE_RESPONSE_FAILED", "未能读取红研响应，已请求取消，请核对任务状态")
+
+
+def call_bridge_fs(meta, request_body, timeout_seconds, cancel_event=None, on_progress=None):
+    inbox, outbox = Path(meta["inbox"]), Path(meta["outbox"])
     try:
-        inbox = Path(meta.get("inbox") or "")
-        outbox = Path(meta.get("outbox") or "")
         ready = inbox.is_dir() and outbox.is_dir()
     except PermissionError as exc:
-        raise BridgeError(
-            "BRIDGE_PERMISSION_DENIED",
-            "当前运行环境或沙盒无权访问本机红研通信目录，请批准本机访问或使用 MCP 连接器重试。",
-        ) from exc
+        raise BridgeError("BRIDGE_PERMISSION_DENIED", "当前运行环境无权访问本机红研通信目录。") from exc
     if not ready:
-        raise BridgeError("BRIDGE_NOT_RUNNING", "红研浏览器连接通道未就绪，请确认红研设置中的「AI Agent 连接」已开启。")
+        raise BridgeError("BRIDGE_NOT_RUNNING", "红研浏览器连接通道未就绪。", {"hint": _offline_bridge_hint()})
     req_id = request_body["requestId"]
     req_file = inbox / f"{req_id}.req.json"
     res_file = outbox / f"{req_id}.res.json"
     tmp_file = inbox / f"{req_id}.tmp"
+    _check_cancel(cancel_event)
     try:
-        tmp_file.write_text(json.dumps(request_body, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+        with os.fdopen(os.open(tmp_file, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w", encoding="utf-8") as f:
+            json.dump(request_body, f, ensure_ascii=False, separators=(",", ":"))
     except PermissionError as exc:
-        raise BridgeError(
-            "BRIDGE_PERMISSION_DENIED",
-            "当前运行环境或沙盒无权写入本机红研通信目录，请批准本机访问或使用 MCP 连接器重试。",
-        ) from exc
+        raise BridgeError("BRIDGE_PERMISSION_DENIED", "当前运行环境无权写入本机红研通信目录。") from exc
     try:
-        os.chmod(tmp_file, 0o600)
-    except OSError:
-        pass
-    os.replace(tmp_file, req_file)
-
-    deadline = time.monotonic() + timeout_seconds + 10.0
-    while time.monotonic() < deadline:
-        if res_file.is_file():
+        _check_cancel(cancel_event)
+        try:
+            os.replace(tmp_file, req_file)
+            started = last_progress = time.monotonic()
+            deadline = started + timeout_seconds
+            while True:
+                last_progress = _wait_tick(cancel_event, started, deadline, last_progress, on_progress)
+                if res_file.is_file():
+                    if res_file.is_symlink() or res_file.stat().st_size > 16 * 1024 * 1024:
+                        raise ValueError("invalid bridge response")
+                    return json.loads(res_file.read_text(encoding="utf-8"))
+                time.sleep(.05)
+        except (KeyboardInterrupt, BridgeError, OSError, ValueError) as exc:
+            raise _request_stop(meta, request_body, exc, via_fs=True) from exc
+    finally:
+        for path in (tmp_file, req_file, res_file):
             try:
-                raw = res_file.read_text(encoding="utf-8")
-            finally:
-                try:
-                    res_file.unlink()
-                except OSError:
-                    pass
-            return json.loads(raw)
-        time.sleep(0.05)
-    try:
-        if req_file.exists():
-            req_file.unlink()
-    except OSError:
-        pass
-    raise BridgeError("REQUEST_TIMEOUT", "等待红研扩展响应超时，请确认浏览器处于运行状态")
+                path.unlink(missing_ok=True)
+            except OSError:
+                pass
 
 
-def call_bridge(action, payload=None, timeout_seconds=240.0, runtime_dir=None, required_capability=None):
+def _socket_request(meta, body, cancel_event=None, on_progress=None):
+    timeout = body["timeoutSeconds"]
+    if meta.get("transport") == "unix":
+        family, target = socket.AF_UNIX, meta["socket"]
+    elif meta.get("transport") == "tcp" and meta.get("host", "127.0.0.1") == "127.0.0.1":
+        family, target = socket.AF_INET, ("127.0.0.1", int(meta["port"]))
+    else:
+        raise BridgeError("BRIDGE_ENDPOINT_INVALID", "未知的本机连接协议")
+
+    with socket.socket(family, socket.SOCK_STREAM) as sock:
+        sock.settimeout(min(timeout, 1.0))
+        try:
+            sock.connect(target)
+        except PermissionError:
+            return call_bridge_fs(meta, body, timeout, cancel_event, on_progress)
+        except OSError as exc:
+            raise BridgeError("BRIDGE_NOT_RUNNING", "红研浏览器连接当前未在线。",
+                              {"hint": _offline_bridge_hint()}) from exc
+        _check_cancel(cancel_event)
+        try:
+            send_line_json(sock, body)
+            return _recv_line_json_cancellable(sock, timeout, cancel_event, on_progress)
+        except (KeyboardInterrupt, BridgeError, OSError, ValueError) as exc:
+            raise _request_stop(meta, body, exc) from exc
+
+
+def call_bridge(action, payload=None, timeout_seconds=240.0, runtime_dir=None, required_capability=None,
+                cancel_event=None, on_progress=None):
+    _check_cancel(cancel_event)
     paths = endpoint_paths(runtime_dir)
     endpoint_file = paths["endpoint"]
     try:
@@ -196,7 +342,8 @@ def call_bridge(action, payload=None, timeout_seconds=240.0, runtime_dir=None, r
     if not has_endpoint:
         raise BridgeError(
             "BRIDGE_NOT_RUNNING",
-            "未检测到运行中的红研浏览器连接。请确认已打开安装红研的浏览器，并在「红研设置 → AI Agent 连接」开启连接开关。",
+            "未检测到运行中的红研浏览器连接。请勿用命令行启动浏览器或打开网页。",
+            {"hint": _offline_bridge_hint()},
         )
     try:
         meta = json.loads(endpoint_file.read_text(encoding="utf-8"))
@@ -209,53 +356,32 @@ def call_bridge(action, payload=None, timeout_seconds=240.0, runtime_dir=None, r
     except Exception as exc:
         raise BridgeError("BRIDGE_ENDPOINT_INVALID", f"本机连接信息损坏：{exc}")
 
-    if required_capability:
-        hello = call_bridge("bridge_ping", timeout_seconds=5.0, runtime_dir=runtime_dir)
-        if required_capability not in hello.get("extension", {}).get("capabilities", []):
-            raise BridgeError("BRIDGE_UPDATE_REQUIRED", "当前红研扩展未确认支持此操作。请更新并重新连接，再继续。")
-    request_body = {
+    if (not isinstance(meta, dict) or not isinstance(meta.get("token"), str) or not meta["token"]
+            or not isinstance(meta.get("helperCapabilities", []), list)):
+        raise BridgeError("BRIDGE_ENDPOINT_INVALID", "本机连接信息无效。")
+    # Capabilities are published atomically with this instance's transport and token.
+    # Legacy hosts treat bridge_cancel as a new request. Keep diagnosis available,
+    # but do not start browser work against an instance that cannot stop it.
+    if action not in ("status", "task_status", "bridge_ping", "library_read") and (
+            "orderedCancel" not in meta.get("helperCapabilities", ())):
+        raise BridgeError("BRIDGE_UPDATE_REQUIRED", "当前运行的红研助手不支持可靠取消。请更新助手并在红研设置中关闭再打开 AI Agent 连接。")
+    _check_cancel(cancel_event)
+    body = {
         "protocolVersion": PROTOCOL_VERSION,
-        "token": meta.get("token", ""),
+        "token": meta["token"],
         "requestId": secrets.token_hex(16),
         "action": action,
         "payload": payload or {},
         "timeoutSeconds": timeout_seconds,
+        "deadlineMs": int((time.time() + timeout_seconds) * 1000),
         **({"requiredCapability": required_capability} if required_capability else {}),
     }
-
-    transport = meta.get("transport")
-    if transport == "unix":
-        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        target = meta.get("socket")
-    elif transport == "tcp":
-        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        target = (meta.get("host", "127.0.0.1"), int(meta.get("port", 0)))
-    else:
-        raise BridgeError("BRIDGE_ENDPOINT_INVALID", "未知的本机连接协议")
-
-    sock.settimeout(timeout_seconds + 10.0)
     try:
-        sock.connect(target)
-    except PermissionError:
-        sock.close()
-        reply = call_bridge_fs(meta, request_body, timeout_seconds)
-    except OSError:
-        sock.close()
-        raise BridgeError(
-            "BRIDGE_NOT_RUNNING",
-            "红研浏览器连接当前未在线。请打开浏览器并确认红研设置中的「AI Agent 连接」已开启。",
-        )
-    else:
-        try:
-            send_line_json(sock, request_body)
-            reply = recv_line_json(sock, max_bytes=16 * 1024 * 1024)
-        except TimeoutError as exc:
-            hint = "查询 hongyan task status latest 后再决定是否继续。不要重复提交收费请求。" if action == "work_enrich" else "请检查浏览器连接及任务状态。"
-            raise BridgeError("REQUEST_TIMEOUT", "等待红研响应超时", {"hint": hint}) from exc
-        except (OSError, ValueError) as exc:
-            raise BridgeError("BRIDGE_RESPONSE_FAILED", "未能读取红研响应，请先查看任务是否仍在执行") from exc
-        finally:
-            sock.close()
+        reply = _socket_request(meta, body, cancel_event, on_progress)
+    except KeyboardInterrupt as exc:
+        raise BridgeError("CANCELLED", "已取消连接", {"status": "cancelled"}) from exc
+    except (KeyError, TypeError, ValueError, OverflowError) as exc:
+        raise BridgeError("BRIDGE_ENDPOINT_INVALID", "本机连接信息无效。") from exc
 
     if not isinstance(reply, dict):
         raise BridgeError("BRIDGE_EMPTY_RESPONSE", "红研扩展未返回有效响应")
@@ -278,17 +404,18 @@ def work_metric(item, key):
 
 
 def metric_value(metric):
-    if isinstance(metric, (int, float)) and not isinstance(metric, bool):
-        return metric if 0 <= metric < float("inf") else ""
-    if not isinstance(metric, dict):
+    value = metric
+    if isinstance(metric, dict):
+        precision = metric.get("precision")
+        if precision not in ("exact", "approximate", "approx", "lowerBound", "lower_bound"):
+            return ""
+        value = metric.get("value")
+        if precision in ("lower_bound", "lowerBound") and metric.get("lowerBound") is not None:
+            value = metric["lowerBound"]
+    # Match the browser's non-negative Number.isSafeInteger contract.
+    if type(value) not in (int, float) or not 0 <= value < 2**53 or int(value) != value:
         return ""
-    precision = metric.get("precision")
-    if precision == "unknown":
-        return ""
-    value = metric.get("lowerBound") if precision in ("lower_bound", "lowerBound") else metric.get("value")
-    return value if (precision in ("exact", "approximate", "approx", "lowerBound", "lower_bound")
-                     and isinstance(value, (int, float)) and not isinstance(value, bool)
-                     and 0 <= value < float("inf")) else ""
+    return int(value)
 
 
 def metric_precision(metric):
@@ -309,11 +436,14 @@ def metric_text(metric):
     precision = metric_precision(metric)
     if precision == "unknown":
         return ""
-    if isinstance(metric, dict) and metric.get("display"):
-        return str(metric["display"])
+    display = str(metric.get("display") or "").strip() if isinstance(metric, dict) else ""
     if precision == "lowerBound":
+        if display.startswith("≥") or display.endswith(("+", "＋")):
+            return display
         return f"≥{value}"
     if precision == "approximate":
+        if re.fullmatch(r"约?\s*\d+(?:\.\d+)?[亿万千wk]", display, re.I):
+            return display if display.startswith("约") else f"约 {display}"
         return f"约 {value}"
     return str(value)
 
@@ -759,7 +889,32 @@ def work_link_markdown(item):
     return link + recovery
 
 
-def render_digest_markdown(action, data, works, gaps, receipt):
+def _digest_preview(digest, sections, gaps, limit=3600):
+    text = digest.strip()
+    if len(text) <= limit:
+        return {"digestPreview": text}
+    # Allocate space per work, reserving the source link as an indivisible field.
+    # No parsing of markdown from user-authored titles/body/transcripts.
+    shown = min(len(sections), 10)
+    notice = (f"…（已截断，预览 {shown}/{len(sections)} 篇，信息缺口 {len(gaps)} 项。"
+              "完整内容见 files.digestMd，需要原文时用 hongyan_evidence 按作品分节读取。）")
+    budget = (limit - len(notice) - 2 * shown) // shown
+    output = []
+    for idx, (key, title, author, link, body) in enumerate(sections[:shown], 1):
+        header = f"## {idx}. {title[:80]}\n- 作者：{author[:60]} · {key[:64]}"
+        if len(header) + len(link) + 64 <= budget:
+            header += link
+        else:
+            header += " · 链接见完整摘要"
+        available = budget - len(header) - 1
+        if len(body) > available:
+            body = body[:available - 1].rstrip() + "…"
+        output.append(header + "\n" + body)
+    return {"digestPreview": "\n\n".join([*output, notice]), "digestTruncated": True}
+
+
+def render_digest_markdown(action, data, works, gaps, receipt, preview=None):
+    sections = []
     lines = [f"# 红研 Agent 速读摘要 · {action}", "", *receipt_lines(receipt)]
     lines.append(f"- 本文含明细 {len(works)} / 已取得作品 {len(data['works'])} 篇")
     asr = data.get("asrSummary") if isinstance(data.get("asrSummary"), dict) else None
@@ -783,9 +938,12 @@ def render_digest_markdown(action, data, works, gaps, receipt):
         comments_cnt = metric_text(work_metric(item, "comments")) or "未知"
         lines.append(f"## {idx}. {title}")
         lines.append("")
-        if is_xhs_work(item):
-            lines.append(f"- 作者：{item.get('authorName') or '未知'}{work_link_markdown(item)}")
-        lines.append(f"- 标识：`{key}` · 平台：{item.get('platform', '')} · 发布：{pub} · 赞 {likes} · 藏 {collects} · 评 {comments_cnt}")
+        author = str(item.get("authorName") or "未知")
+        link = work_link_markdown(item)
+        lines.append(f"- 作者：{author}{link}")
+        stats = f"平台：{item.get('platform', '')} · 发布：{pub} · 赞 {likes} · 藏 {collects} · 评 {comments_cnt}"
+        lines.append(f"- 标识：`{key}` · {stats}")
+        content_start = len(lines)
         body = str(item.get("body") or item.get("desc") or "").strip()
         if body:
             lines.extend(["", "**正文**：" + body])
@@ -808,11 +966,16 @@ def render_digest_markdown(action, data, works, gaps, receipt):
                 lines.extend(["", f"**评论摘录（显示 {len(shown)} / 实取 {len(comment_items)} 条，编号对应完整样本）**：", *shown])
             else:
                 lines.extend(["", "已取样，但没有适合摘要的评论。可查阅完整样本。"])
+        if preview is not None:
+            sections.append((str(key), str(title), author, link, "\n".join([stats, *lines[content_start:]])))
         lines.append("")
-    return "\n".join(lines)
+    digest = "\n".join(lines)
+    if preview is not None and sections:
+        preview.update(_digest_preview(digest, sections, gaps))
+    return digest
 
 
-def write_works_csv(path, works):
+def write_works_csv(path, works, anchor):
     fields = [
         "platform", "noteKey", "id", "type", "title", "authorName", "authorId",
         "publishedAt", "likes", "likesPrecision", "collects", "collectsPrecision",
@@ -820,7 +983,7 @@ def write_works_csv(path, works):
         "sourceUrl", "sourceFallbackUrl", "sourceSearchUrl", "sourceLinkStatus", "sourceVerifiedAt", "hasTranscript", "commentSampleCount",
         "publishedDate", "publishedDateStatus", "publicationTimeZone", "publicationEvidence",
     ]
-    with open(path, "w", encoding="utf-8-sig", newline="") as handle:
+    with _new_result_file(anchor, path, encoding="utf-8-sig") as handle:
         writer = csv.DictWriter(handle, fieldnames=fields)
         writer.writeheader()
         for item in works:
@@ -942,7 +1105,7 @@ def render_work_markdown(item):
     return "\n".join(lines)
 
 
-def materialize_image_evidence(works, base, receipt):
+def materialize_image_evidence(works, base, receipt, anchor):
     staging = Path.home() / "Library/Caches/Hongyan/ocr/evidence-v1"
     media = base / "media"
     file_flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
@@ -976,9 +1139,8 @@ def materialize_image_evidence(works, base, receipt):
                     content = source.read(size + 1)
                 if len(content) != size or hashlib.sha256(content).hexdigest() != digest:
                     raise ValueError("invalid staged image checksum")
-                folder.mkdir(parents=True, mode=0o700, exist_ok=True)
                 target = folder / f"page-{index:04d}.{ext}"
-                with target.open("xb") as output:
+                with _new_result_file(anchor, target, encoding=None) as output:
                     output.write(content)
                 page.update(status="saved", path=target.relative_to(base).as_posix())
                 saved += 1
@@ -1018,13 +1180,59 @@ def _attach_profile_followers(works, profile):
     return works
 
 
+_XHS_DETAIL_PATH = re.compile(r"/(?:explore|discovery/item|search_result|user/profile/[a-f\d]{24})/([a-f\d]{24})/?", re.I)
+_XHS_HOSTS = ("www.xiaohongshu.com", "xiaohongshu.com")
+
+
+def _douyin_work_id(url):
+    direct = re.fullmatch(r"/(?:video|note|article)/([0-9]{15,25})/?", url.path)
+    ids = parse_qs(url.query, keep_blank_values=True).get("modal_id", [])
+    if not ids:
+        return direct[1] if direct else None
+    if len(ids) != 1 or not re.fullmatch(r"[0-9]{15,25}", ids[0]) or direct and direct[1] != ids[0]:
+        return None
+    return ids[0]
+
+
+def _page_url(url):
+    if url.scheme != "https" or not url.hostname or url.username or url.password or url.port not in (None, 443):
+        return ""
+    query = parse_qs(url.query, keep_blank_values=True)
+    params = ""
+    if url.hostname == "www.douyin.com" and "modal_id" in query:
+        work_id = _douyin_work_id(url)
+        if not work_id:
+            return ""
+        params = "modal_id=" + work_id
+    elif url.hostname == "www.bilibili.com" and "p" in query:
+        parts = query["p"]
+        if len(parts) != 1 or not re.fullmatch(r"[1-9][0-9]{0,8}", parts[0]):
+            return ""
+        params = "p=" + parts[0]
+    return url._replace(query=params, fragment="").geturl()
+
+
+def _library_source_fields(value):
+    copy = dict(value)
+    for key in ("url", "sourceUrl", "canonicalUrl", "authorUrl"):
+        if not copy.get(key):
+            continue
+        try:
+            url = urlsplit(str(copy[key]))
+            if url.hostname in _XHS_HOSTS and _XHS_DETAIL_PATH.fullmatch(url.path):
+                copy = portable_work({**copy, "platform": "xiaohongshu"})
+            elif url.hostname in (*_XHS_HOSTS, "www.douyin.com", "www.bilibili.com", "space.bilibili.com"):
+                copy[key] = _page_url(url)
+        except ValueError:
+            copy[key] = ""
+    return copy
+
+
 def _sanitize_library_links(value):
     if isinstance(value, list):
         return [_sanitize_library_links(item) for item in value]
     if isinstance(value, dict):
-        raw_link = value.get("sourceUrl") or value.get("url")
-        if raw_link and (is_xhs_work(value) or re.match(r"^https://(?:www\.)?xiaohongshu\.com/(?:explore/|discovery/item/|search_result/)", str(raw_link))):
-            value = portable_work({**value, "platform": "xiaohongshu"})
+        value = _library_source_fields(value)
         return {key: _sanitize_library_links(item) for key, item in value.items()}
     return value
 
@@ -1037,9 +1245,7 @@ def _sanitize_library_value(value):
     if isinstance(value, list):
         return [_sanitize_library_value(item) for item in value]
     if isinstance(value, dict):
-        raw_link = value.get("sourceUrl") or value.get("url")
-        if raw_link and (is_xhs_work(value) or re.match(r"^https://(?:www\.)?xiaohongshu\.com/(?:explore/|discovery/item/|search_result/)", str(raw_link))):
-            value = portable_work({**value, "platform": "xiaohongshu"})
+        value = _library_source_fields(value)
         cleaned = {}
         for key, item in value.items():
             if key == "evidence" and isinstance(item, list) and len(item) > 12:
@@ -1060,41 +1266,191 @@ def _compact_library_preview(items, limit=10):
     return [_sanitize_library_value(item) for item in items[:limit]]
 
 
-def persist_run(action, slug, data, receipt, out_dir=None):
+_RUN_FILE_LIMITS = {"manifest.json": 2 << 20, "digest.md": 4 << 20, "works.json": 32 << 20}
+
+
+def _result_roots(runtime_dir):
+    cwd = Path.cwd()
+    fallback = fallback_runs_dir(runtime_dir)
+    return ((cwd, cwd / ".hongyan" / "runs"), (fallback.parent, fallback))
+
+
+def _is_redirect(info):
+    return (stat.S_ISLNK(info.st_mode)
+            or bool(getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT))
+
+
+def _check_directory(path):
+    info = path.lstat()
+    if _is_redirect(info) or not stat.S_ISDIR(info.st_mode):
+        raise OSError("invalid results directory")
+    return info
+
+
+@contextmanager
+def _result_dir(anchor, path, *, create=False, exclusive=False):
+    """Walk relative to the trusted workspace/runtime, never a resolved .hongyan or runs."""
+    parts = path.relative_to(anchor).parts
+    if ".." in parts:
+        raise OSError("invalid results path")
+    if os.name == "nt":
+        # Windows has no dir_fd. Reject junctions as well as symlinks and
+        # recheck the complete path before returning data to the caller.
+        current = anchor
+        chain = [(current, _check_directory(current))]
+        for name in parts:
+            current = current / name
+            if create:
+                current.mkdir(mode=0o700, exist_ok=not (exclusive and current == path))
+            chain.append((current, _check_directory(current)))
+        yield None
+        if not all(os.path.samestat(info, _check_directory(item)) for item, info in chain):
+            raise OSError("results path changed")
+        return
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    fd = os.open(anchor, flags)
+    try:
+        for index, name in enumerate(parts):
+            if create:
+                try:
+                    os.mkdir(name, mode=0o700, dir_fd=fd)
+                except FileExistsError:
+                    if exclusive and index == len(parts) - 1:
+                        raise
+            child = os.open(name, flags, dir_fd=fd)
+            os.close(fd)
+            fd = child
+        yield fd
+    finally:
+        os.close(fd)
+
+
+def _regular_result(info):
+    return stat.S_ISREG(info.st_mode) and not _is_redirect(info) and info.st_nlink == 1
+
+
+def _result_file_info(path, parent_fd):
+    info = os.stat(path.name if parent_fd is not None else path, dir_fd=parent_fd, follow_symlinks=False)
+    if not _regular_result(info):
+        raise OSError("not a private regular file")
+    return info
+
+
+@contextmanager
+def _new_result_file(anchor, path, encoding="utf-8"):
+    with _result_dir(anchor, path.parent, create=True) as parent:
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+        fd = os.open(path.name if parent is not None else path, flags, 0o600, dir_fd=parent)
+        with os.fdopen(fd, "w" if encoding else "wb", encoding=encoding, newline="" if encoding else None) as output:
+            if not os.path.samestat(os.fstat(fd), _result_file_info(path, parent)):
+                raise OSError("results file changed")
+            yield output
+
+
+def _read_result_file(folder, parent, name):
+    limit = _RUN_FILE_LIMITS[name]
+    path = folder / name
+    expected = _result_file_info(path, parent)
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
+    fd = os.open(name if parent is not None else path, flags, dir_fd=parent)
+    with os.fdopen(fd, "rb") as handle:
+        info = os.fstat(fd)
+        if not _regular_result(info) or not os.path.samestat(info, expected):
+            raise OSError("results file changed")
+        if info.st_size > limit:
+            raise OverflowError(name)
+        content = handle.read(info.st_size + 1)
+        if len(content) > info.st_size:
+            raise OverflowError(name)
+        after = os.fstat(fd)
+        if (len(content) != info.st_size or after.st_size != info.st_size or after.st_mtime_ns != info.st_mtime_ns
+                or not os.path.samestat(info, _result_file_info(path, parent))):
+            raise OSError("results file changed")
+        return content.decode("utf-8"), info.st_mtime_ns
+
+
+def _has_result_file(anchor, path):
+    try:
+        with _result_dir(anchor, path.parent) as folder:
+            _result_file_info(path, folder)
+        return True
+    except (OSError, ValueError):
+        return False
+
+
+def read_run_resource(run, name, runtime_dir=None):
+    folder = Path(run)
+    try:
+        for anchor, root in _result_roots(runtime_dir):
+            if folder.parent == root and name in ("manifest.json", "digest.md"):
+                with _result_dir(anchor, folder) as parent:
+                    return _read_result_file(folder, parent, name)[0]
+    except OverflowError:
+        raise BridgeError("RESOURCE_TOO_LARGE", "资源已超过大小限制或仍在增长，请按作品分节读取。") from None
+    except (OSError, ValueError):
+        pass
+    raise BridgeError("RESOURCE_NOT_READABLE", "无法安全读取本地资源，请核对结果目录和文件。")
+
+
+def persist_run(action, slug, data, receipt, out_dir=None, runtime_dir=None):
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-    parent = Path(out_dir).expanduser().resolve() if out_dir else Path.cwd() / ".hongyan" / "runs"
-    parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    base = parent / f"{stamp}-{action}-{safe_slug(slug)}-{secrets.token_hex(8)}"
-    # A reused output directory gets a separate receipt.
-    if out_dir and not any(parent.iterdir()):
-        reservation = parent / ".hongyan-writing"
-        try:
-            reservation.mkdir(mode=0o700)
-        except FileExistsError:
-            pass
-        else:
-            if list(parent.iterdir()) == [reservation]:
-                base = parent
+    folder_name = f"{stamp}-{action}-{safe_slug(slug)}-{secrets.token_hex(8)}"
+    used_fallback = False
+    if out_dir:
+        parent = Path(out_dir).expanduser().resolve()
+        anchor = parent
+        parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        base = parent / folder_name
+        # A reused output directory gets a separate receipt.
+        if not any(parent.iterdir()):
+            reservation = parent / ".hongyan-writing"
+            try:
+                reservation.mkdir(mode=0o700)
+            except FileExistsError:
+                pass
             else:
-                reservation.rmdir()
-    if base != parent:
-        base.mkdir(mode=0o700)
+                if list(parent.iterdir()) == [reservation]:
+                    base = parent
+                else:
+                    reservation.rmdir()
+        if base != parent:
+            base.mkdir(mode=0o700)
+    else:
+        (anchor, parent), (backup_anchor, backup) = _result_roots(runtime_dir)
+        try:
+            base = parent / folder_name
+            with _result_dir(anchor, base, create=True, exclusive=True):
+                pass
+        except OSError:
+            anchor, parent = backup_anchor, backup
+            anchor.mkdir(parents=True, exist_ok=True, mode=0o700)
+            base = parent / folder_name
+            with _result_dir(anchor, base, create=True, exclusive=True):
+                pass
+            used_fallback = True
+    if used_fallback and isinstance(receipt, dict):
+        receipt["storageLocation"] = "runtime_fallback"
     files = {}
+    preview = {}
+
+    def write_text(path, text):
+        with _new_result_file(anchor, path) as output:
+            output.write(text)
 
     works = data.get("works") if isinstance(data.get("works"), list) else []
     if works:
         if action == "author_overview":
             _attach_profile_followers(works, data.get("profile"))
-        if materialize_image_evidence(works, base, receipt):
+        if materialize_image_evidence(works, base, receipt, anchor):
             files["mediaDir"] = str(base / "media")
         works = [portable_work(w) for w in works]
         data = {**data, "works": works}
         works_json = base / "works.json"
-        works_json.write_text(json.dumps(works, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        write_text(works_json, json.dumps(works, ensure_ascii=False, indent=2) + "\n")
         files["worksJson"] = str(works_json)
 
         works_csv = base / "works.csv"
-        write_works_csv(works_csv, works)
+        write_works_csv(works_csv, works, anchor)
         files["worksCsv"] = str(works_csv)
 
         detail_works = [
@@ -1104,25 +1460,28 @@ def persist_run(action, slug, data, receipt, out_dir=None):
         ]
         if detail_works:
             details_dir = base / "details"
-            details_dir.mkdir(exist_ok=True, mode=0o700)
             detail_files = []
             for item in detail_works:
                 name = safe_filename(item.get("noteKey") or item.get("id") or "work") + ".md"
                 target = details_dir / name
-                target.write_text(render_work_markdown(item), encoding="utf-8")
+                write_text(target, render_work_markdown(item))
                 detail_files.append(str(target))
             files["detailsDir"] = str(details_dir)
             files["detailFiles"] = detail_files
 
-            gaps = detect_work_gaps(detail_works)
+        inline = action in ("current_page", "work_enrich", "task_resume")
+        digest_works = works if inline and len(works) <= 10 else detail_works
+        if digest_works:
+            gaps = detect_work_gaps(digest_works)
             digest_path = base / "digest.md"
-            digest_path.write_text(render_digest_markdown(action, data, detail_works, gaps, receipt) + "\n", encoding="utf-8")
+            digest = render_digest_markdown(action, data, digest_works, gaps, receipt, preview if inline else None)
+            write_text(digest_path, digest + "\n")
             files["digestMd"] = str(digest_path)
 
     suggestions = data.get("suggestions") if isinstance(data.get("suggestions"), list) else None
     if suggestions is not None:
         sugg_path = base / "suggestions.json"
-        sugg_path.write_text(json.dumps(suggestions, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        write_text(sugg_path, json.dumps(suggestions, ensure_ascii=False, indent=2) + "\n")
         files["suggestionsJson"] = str(sugg_path)
 
     library_items = data.get("items") if isinstance(data.get("items"), list) else None
@@ -1131,7 +1490,7 @@ def persist_run(action, slug, data, receipt, out_dir=None):
         data = safe_lib
         library_items = data.get("items") if isinstance(data.get("items"), list) else []
         lib_path = base / "library.json"
-        lib_path.write_text(json.dumps(safe_lib, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        write_text(lib_path, json.dumps(safe_lib, ensure_ascii=False, indent=2) + "\n")
         files["libraryJson"] = str(lib_path)
         detail_md_items = [
             entry for entry in library_items
@@ -1139,19 +1498,18 @@ def persist_run(action, slug, data, receipt, out_dir=None):
         ]
         if detail_md_items:
             details_dir = base / "details"
-            details_dir.mkdir(exist_ok=True, mode=0o700)
             detail_files = list(files.get("detailFiles") or [])
             for idx, entry in enumerate(detail_md_items, 1):
                 detail_obj = entry.get("brief") or entry.get("result") or entry
                 rec_id = detail_obj.get("id") or detail_obj.get("reportId") or f"library-{idx}"
                 target = details_dir / (safe_filename(rec_id) + ".md")
-                target.write_text(entry["markdown"].rstrip() + "\n", encoding="utf-8")
+                write_text(target, entry["markdown"].rstrip() + "\n")
                 detail_files.append(str(target))
             files["detailsDir"] = str(details_dir)
             files["detailFiles"] = detail_files
 
     raw_path = base / "raw.json"
-    raw_path.write_text(json.dumps({**data, **receipt}, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    write_text(raw_path, json.dumps({**data, **receipt}, ensure_ascii=False, indent=2) + "\n")
     files["rawJson"] = str(raw_path)
 
     summary_lines = [f"# 红研数据采集摘要 · {action}", "", *receipt_lines(receipt)]
@@ -1221,7 +1579,7 @@ def persist_run(action, slug, data, receipt, out_dir=None):
     if data.get("publicationEvidenceWarning"):
         summary_lines.append(f"- 日期证据：{data['publicationEvidenceWarning']}")
     summary_md = base / "summary.md"
-    summary_md.write_text("\n".join(summary_lines) + "\n", encoding="utf-8")
+    write_text(summary_md, "\n".join(summary_lines) + "\n")
     files["summaryMd"] = str(summary_md)
 
     manifest = {
@@ -1233,15 +1591,21 @@ def persist_run(action, slug, data, receipt, out_dir=None):
         **receipt,
         "platform": data.get("platform", ""),
         "keyword": data.get("keyword", ""),
+        "workCount": len(works),
         "count": len(works) if works else (len(suggestions) if suggestions is not None else len(library_items or [])),
     }
     manifest_path = base / "manifest.json"
     files["manifestJson"] = str(manifest_path)
     temp_manifest = base / ".manifest-pending"
-    temp_manifest.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    temp_manifest.replace(manifest_path)
+    write_text(temp_manifest, json.dumps(manifest, ensure_ascii=False, indent=2) + "\n")
+    with _result_dir(anchor, base) as directory:
+        if directory is None:
+            temp_manifest.replace(manifest_path)
+        else:
+            os.replace(temp_manifest.name, manifest_path.name, src_dir_fd=directory, dst_dir_fd=directory)
     if base == parent:
         reservation.rmdir()
+    receipt.update(preview)
     return str(base), files
 
 
@@ -1298,7 +1662,11 @@ def xhs_report_fields(work):
 
 def portable_work(work):
     if not is_xhs_work(work):
-        return work
+        if not any(work.get(key) for key in ("url", "sourceUrl", "canonicalUrl")):
+            return work
+        row = {k: v for k, v in work.items() if k not in ("url", "sourceUrl", "canonicalUrl")}
+        row["sourceUrl"] = report_work_links(work)[0]
+        return row
     row = {k: v for k, v in work.items() if k not in ("url", "sourceUrl", "canonicalUrl", "sourceVerifiedAt", "sourceObservedAt", "sourceIdentity", "sourceMarkdown", "fallbackMarkdown")}
     if has_matching_work_source(work):
         row["sourceIdentity"] = work["noteKey"]
@@ -1307,9 +1675,12 @@ def portable_work(work):
 
 
 def report_work_links(work):
-    source = str(work.get("sourceUrl") or work.get("url") or "")
+    source = str(work.get("sourceUrl") or work.get("url") or work.get("canonicalUrl") or "")
     if not is_xhs_work(work):
-        return source, ""
+        if not source or not has_matching_work_source(work):
+            return "", ""
+        url = urlsplit(source)
+        return (_page_url(url), "") if url.hostname in ("www.douyin.com", "www.bilibili.com") else ("", "")
     share = ""
     try:
         url = urlsplit(source)
@@ -1340,14 +1711,17 @@ def has_matching_work_source(work):
             return False
     except ValueError:
         return False
-    if url.hostname in ("www.xiaohongshu.com", "xiaohongshu.com"):
-        match = re.fullmatch(r"/(?:explore|discovery/item|search_result|user/profile/[a-f\d]{24})/([a-f\d]{24})/?",
-                             url.path, re.I)
+    if url.hostname in _XHS_HOSTS:
+        match = _XHS_DETAIL_PATH.fullmatch(url.path)
         return bool(match and key == "xhs:" + match[1].lower())
+    if url.hostname == "www.bilibili.com":
+        match = re.fullmatch(r"/video/(BV[A-Za-z0-9]{10})/?", url.path)
+        parts = parse_qs(url.query, keep_blank_values=True).get("p", ["1"])
+        return bool(match and len(parts) == 1 and re.fullmatch(r"[1-9]\d{0,8}", parts[0])
+                    and key == "bili:" + match[1] + ":p" + parts[0])
     if url.hostname == "www.douyin.com":
-        match = re.fullmatch(r"/(?:video|note|article)/(\d{15,25})/?", url.path)
-        ids = [match[1]] if match else parse_qs(url.query).get("modal_id", [])
-        return len(ids) == 1 and bool(re.fullmatch(r"\d{15,25}", ids[0])) and key == "dy:" + ids[0]
+        work_id = _douyin_work_id(url)
+        return bool(work_id and key == "dy:" + work_id)
     return False
 
 
@@ -1373,22 +1747,21 @@ def _approximate_bounds(metric):
 MAX_SIBLING_RUNS = 200
 
 
-def sibling_author_followers(folder):
-    """Follower counts already saved by other local runs in the same folder, newest observation per author."""
+def sibling_author_followers(folder, anchor):
+    """Follower counts saved by other runs under the same authorized parent."""
     found = {}
     try:
-        runs = sorted((entry for entry in folder.parent.iterdir() if entry != folder), key=lambda entry: entry.name, reverse=True)
-    except OSError:
+        with _result_dir(anchor, folder.parent) as parent:
+            names = os.listdir(folder.parent if parent is None else parent)
+    except (OSError, ValueError):
         return found
-    for run in runs[:MAX_SIBLING_RUNS]:
-        manifest_file, works_file = run / "manifest.json", run / "works.json"
+    for name in sorted((n for n in names if n != folder.name), reverse=True)[:MAX_SIBLING_RUNS]:
+        run = folder.parent / name
         try:
-            if (run.is_symlink() or not run.is_dir() or manifest_file.is_symlink() or works_file.is_symlink()
-                    or not works_file.is_file() or works_file.stat().st_size > 32 * 1024 * 1024):
-                continue
-            manifest = json.loads(manifest_file.read_text(encoding="utf-8"))
-            works = json.loads(works_file.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
+            with _result_dir(anchor, run) as directory:
+                manifest = json.loads(_read_result_file(run, directory, "manifest.json")[0])
+                works = json.loads(_read_result_file(run, directory, "works.json")[0])
+        except (OSError, ValueError, OverflowError, RecursionError):
             continue
         if not isinstance(manifest, dict) or not manifest.get("runId") or not isinstance(works, list):
             continue
@@ -1405,27 +1778,89 @@ def sibling_author_followers(folder):
     return found
 
 
+def list_recent_runs(limit=10, runtime_dir=None, *, digest_only=False):
+    entries = []
+    seen = set()
+    for anchor, root in _result_roots(runtime_dir):
+        if root in seen:
+            continue
+        seen.add(root)
+        try:
+            with _result_dir(anchor, root) as directory:
+                children = os.listdir(root if directory is None else directory)
+        except (OSError, ValueError):
+            continue
+        for name in children:
+            child = root / name
+            try:
+                with _result_dir(anchor, child) as directory:
+                    try:
+                        _result_file_info(child / "digest.md", directory)
+                        has_digest = True
+                    except OSError:
+                        has_digest = False
+                    if digest_only and not has_digest:
+                        continue
+                    text, mtime = _read_result_file(child, directory, "manifest.json")
+                manifest = json.loads(text)
+                if not isinstance(manifest, dict) or not manifest.get("runId") or not manifest.get("action"):
+                    continue
+                files = manifest.get("files")
+                work_count = manifest.get("workCount")
+                if work_count is None and isinstance(files, dict) and files.get("worksJson"):
+                    work_count = manifest.get("count")
+                entries.append({
+                    "runId": manifest.get("runId"),
+                    "action": manifest.get("action"),
+                    "status": manifest.get("status") or "",
+                    "platform": manifest.get("platform") or "",
+                    "keyword": manifest.get("keyword") or "",
+                    "workCount": work_count,
+                    "runDir": str(child),
+                    "hasDigest": has_digest,
+                    "mtime": mtime,
+                })
+            except (OSError, ValueError, OverflowError, RecursionError):
+                continue
+    entries.sort(key=lambda item: item["mtime"], reverse=True)
+    return [{k: v for k, v in item.items() if k != "mtime"} for item in entries[:max(1, min(50, int(limit or 10)))]]
+
+
+def _evidence_location(run, workspace_only, runtime_dir):
+    folder = Path(os.path.abspath(Path(run).expanduser()))
+    workspace = Path.cwd()
+    fallback = fallback_runs_dir(runtime_dir)
+    for anchor, allowed in ((workspace, workspace), (fallback.parent, fallback)):
+        if folder.is_relative_to(allowed):
+            return folder, anchor, folder != allowed
+    if workspace_only:
+        # macOS exposes /private/var and /var aliases for temporary workspaces.
+        # Only canonicalize the prefix that denotes the trusted root itself.
+        for anchor, allowed in ((workspace, workspace), (fallback.parent, fallback)):
+            for ancestor in (folder, *folder.parents):
+                if ancestor.resolve() == allowed:
+                    return allowed / folder.relative_to(ancestor), anchor, ancestor != folder
+        raise BridgeError("RUN_OUTSIDE_WORKSPACE", "MCP 只能读当前工作区或红研本地缓存目录中的落盘结果。")
+    parent = folder.parent.resolve(strict=True)
+    return parent / folder.name, parent, True
+
+
 def read_run_evidence(run, *, note_key=None, section="works", page=None, at_ms=None,
                       comment_id=None, contains=None, start_date=None, end_date=None,
                       followers_below=None, allow_approximate_bounds=False, require_source=False, rank_by=None,
-                      offset=0, limit=10, workspace_only=False):
+                      offset=0, limit=10, workspace_only=False, runtime_dir=None):
     """Read the two fixed files of an already completed local handoff."""
     try:
-        folder = Path(run).expanduser().resolve(strict=True)
-        if workspace_only and not folder.is_relative_to(Path.cwd().resolve()):
-            raise BridgeError("RUN_OUTSIDE_WORKSPACE", "MCP 只能读当前工作区中的红研结果。")
-        manifest_file, works_file = (folder / name for name in ("manifest.json", "works.json"))
-        if any(file.is_symlink() or not file.is_file() or file.stat().st_size > 32 * 1024 * 1024
-               for file in (manifest_file, works_file)):
-            raise BridgeError("RUN_NOT_READABLE", "本机结果不含可读取的红研作品清单。")
-        manifest = json.loads(manifest_file.read_text(encoding="utf-8"))
-        if (not isinstance(manifest, dict) or not manifest.get("runId") or not isinstance(manifest.get("files"), dict)
-                or not manifest["files"].get("worksJson") or not manifest.get("action")):
-            raise BridgeError("RUN_NOT_READABLE", "未找到已完成的红研落盘回执。")
-        works = json.loads(works_file.read_text(encoding="utf-8"))
+        folder, anchor, allow_siblings = _evidence_location(run, workspace_only, runtime_dir)
+        with _result_dir(anchor, folder) as directory:
+            manifest = json.loads(_read_result_file(folder, directory, "manifest.json")[0])
+            if (not isinstance(manifest, dict) or not manifest.get("runId") or not isinstance(manifest.get("files"), dict)
+                    or not manifest["files"].get("worksJson") or not manifest.get("action")):
+                raise BridgeError("RUN_NOT_READABLE", "未找到已完成的红研落盘回执。")
+            works = json.loads(_read_result_file(folder, directory, "works.json")[0])
         if not isinstance(works, list) or not all(isinstance(work, dict) for work in works):
             raise BridgeError("RUN_NOT_READABLE", "红研作品清单格式无效。")
-    except (OSError, RuntimeError, ValueError, TypeError):
+    except (OSError, RuntimeError, ValueError, TypeError, OverflowError):
         raise BridgeError("RUN_NOT_READABLE", "无法读取红研结果，请提供已完成的红研落盘目录。") from None
 
     if page is not None and section != "images" or at_ms is not None and section != "transcript" or comment_id is not None and section != "comments":
@@ -1463,7 +1898,7 @@ def read_run_evidence(run, *, note_key=None, section="works", page=None, at_ms=N
         missing_evidence = Counter()
         joined_runs, joined_works = set(), 0
         unverified_authors = {}
-        known_followers = sibling_author_followers(folder) if followers_below is not None else {}
+        known_followers = sibling_author_followers(folder, anchor) if allow_siblings and followers_below is not None else {}
         for work in wanted:
             if not matches(" ".join(str(work.get(key) or "") for key in ("title", "authorName", "body", "desc"))):
                 text_filtered += 1
@@ -1583,8 +2018,9 @@ def read_run_evidence(run, *, note_key=None, section="works", page=None, at_ms=N
                 if isinstance(entry.get("path"), str):
                     # The page link must stay in this result and resolve to a
                     # captured image, even after a folder is moved.
-                    target = (folder / entry["path"]).resolve()
-                    if target.is_relative_to(folder / "media") and target.is_file() and entry.get("status") == "saved":
+                    target = folder / entry["path"]
+                    if (target.is_relative_to(folder / "media") and entry.get("status") == "saved"
+                            and _has_result_file(anchor, target)):
                         safe["path"] = str(target)
                     elif entry.get("status") == "saved":
                         safe["status"] = "missing_local_file"
@@ -1611,7 +2047,7 @@ def read_run_evidence(run, *, note_key=None, section="works", page=None, at_ms=N
             def identity(row, index):
                 return str(row.get("id") or row.get("commentId") or f"sample:{index + 1}")
             rows = [{"id": identity(row, i), **{key: row[key] for key in (
-                "text", "content", "role", "authorName", "parentId", "rootId", "context", "publishedAt", "likes") if key in row}}
+                "text", "content", "role", "authorName", "parentId", "rootId", "context", "publishedAt", "likes", "likeMetric") if key in row}}
                 for i, row in enumerate(comments) if (not comment_id or identity(row, i) == comment_id)
                 and matches(row.get("text") or row.get("content"))]
             result["coverage"] = comment_coverage(work)
@@ -1633,7 +2069,22 @@ def read_run_evidence(run, *, note_key=None, section="works", page=None, at_ms=N
     return result
 
 
-def build_compact_result(action, slug, reply, out_dir=None, should_persist=True):
+def _safe_platform_tab(tab):
+    # Older extensions may pass the full tab URL or misclassify XHS search details.
+    row = dict(tab)
+    try:
+        url = urlsplit(str(row.pop("url", "") or ""))
+        if ((is_xhs_work(row) and row.get("pageKind") == "detail")
+                or url.hostname in _XHS_HOSTS and _XHS_DETAIL_PATH.fullmatch(url.path)):
+            row["pageKind"] = "detail"
+        elif safe := _page_url(url):
+            row["url"] = safe
+    except ValueError:
+        pass
+    return row
+
+
+def build_compact_result(action, slug, reply, out_dir=None, should_persist=True, runtime_dir=None):
     ok = bool(reply.get("ok"))
     data = reply.get("data") if isinstance(reply.get("data"), dict) else {}
     summary = {
@@ -1644,16 +2095,7 @@ def build_compact_result(action, slug, reply, out_dir=None, should_persist=True)
     for field in ("code", "error", "taskId", "runId", "hint", "retryAt", "riskPersistence", "browserActivity", "candidates"):
         if field in reply:
             if field == "candidates" and isinstance(reply[field], list):
-                cleaned_candidates = []
-                for tab in reply[field]:
-                    if isinstance(tab, dict):
-                        row = dict(tab)
-                        if is_xhs_work(row) and row.get("pageKind") == "detail":
-                            row.pop("url", None)
-                        cleaned_candidates.append(row)
-                    else:
-                        cleaned_candidates.append(tab)
-                summary[field] = cleaned_candidates
+                summary[field] = [_safe_platform_tab(tab) for tab in reply[field] if isinstance(tab, dict)]
             else:
                 summary[field] = reply[field]
         elif field in data and field in ("taskId", "runId"):
@@ -1672,7 +2114,7 @@ def build_compact_result(action, slug, reply, out_dir=None, should_persist=True)
     if should_persist:
         summary.setdefault("runId", secrets.token_hex(16))
         try:
-            run_dir, files = persist_run(action, slug, data, summary, out_dir=out_dir)
+            run_dir, files = persist_run(action, slug, data, summary, out_dir=out_dir, runtime_dir=runtime_dir)
         except OSError:
             summary["persistence"] = {"ok": False, "code": "RESULT_NOT_SAVED", "hint": "本地写入失败。请先检查本次状态及费用，有任务 ID 时先查任务。"}
         else:
@@ -1700,8 +2142,8 @@ def build_compact_result(action, slug, reply, out_dir=None, should_persist=True)
         works_list = data["works"]
         summary["workCount"] = len(works_list)
         if any(is_xhs_work(w) for w in works_list):
-            summary["sourceGuidance"] = ("小红书原帖链接必须原样使用返回的 sourceMarkdown 或完整 sourceUrl（保留全部查询参数，严禁用 noteKey/24位ID 自行拼接 /explore/<id>，无 xsec_token 会直接 404）。"
-                "缺少 sourceUrl 时使用 fallbackMarkdown / sourceSearchUrl / sourceFallbackUrl；需要独立页强核验时再用 noteKey 调用 hongyan_enrich_works（每次 1–3 篇）。遇验证或已失败请勿重试。")
+            summary["sourceGuidance"] = ("小红书原帖用 sourceMarkdown，保留全部参数。无有效原帖时用 fallbackMarkdown 或 sourceSearchUrl，严禁用编号拼裸链。"
+                "仅同一会话刚取得有效来源时可用 noteKey 补采。遇 XHS_SOURCE_REQUIRED 请读已开页或提供完整分享链接，遇验证或失败请勿重试。")
         summary["topWorks"] = compact_works_preview(works_list, limit=10)
         if action in ("search_sample", "current_page", "author_overview") and works_list:
             # topWorks is already the likes view; only add works it does not show.
@@ -1723,10 +2165,7 @@ def build_compact_result(action, slug, reply, out_dir=None, should_persist=True)
             # The extension deliberately strips query strings from tab listings.
             # A detail tab is selectable by ID; its stripped URL is not a share.
             if isinstance(data.get("openPlatformTabs"), list):
-                tabs = [dict(tab) for tab in data["openPlatformTabs"]]
-                for tab in tabs:
-                    if is_xhs_work(tab) and tab.get("pageKind") == "detail":
-                        tab.pop("url", None)
+                tabs = [_safe_platform_tab(tab) for tab in data["openPlatformTabs"] if isinstance(tab, dict)]
                 data = {**data, "openPlatformTabs": tabs}
             if data.get("helperUpdateAvailable") and data.get("latestHelperVersion"):
                 summary["upgradeHint"] = (
@@ -1740,8 +2179,11 @@ def build_compact_result(action, slug, reply, out_dir=None, should_persist=True)
     return summary
 
 
-def execute_command(action, payload=None, out_dir=None, slug="", runtime_dir=None, timeout_seconds=240.0):
+def execute_command(action, payload=None, out_dir=None, slug="", runtime_dir=None, timeout_seconds=240.0,
+                    cancel_event=None, on_progress=None):
     payload = payload or {}
+    if action in ("work_enrich", "task_resume"):
+        validate_charge_options(payload, resume=action == "task_resume")
     capability = None
     if action == "search_sample" and payload.get("sort") not in (None, "auto"):
         capability = "searchPools"
@@ -1756,38 +2198,29 @@ def execute_command(action, payload=None, out_dir=None, slug="", runtime_dir=Non
           (action == "task_status" and str(payload.get("taskId", "")).startswith(("enrich-", "latest")))):
         capability = "enrichCheckpoint"
     try:
-        reply = call_bridge(action, payload=payload, timeout_seconds=timeout_seconds, runtime_dir=runtime_dir, required_capability=capability)
+        reply = call_bridge(action, payload=payload, timeout_seconds=timeout_seconds, runtime_dir=runtime_dir,
+                            required_capability=capability, cancel_event=cancel_event, on_progress=on_progress)
     except BridgeError as exc:
         reply = {"ok": False, "code": exc.code, "error": exc.message, **exc.extra}
     if action in ("work_enrich", "task_resume") and reply.get("code") in (
-        "REQUEST_TIMEOUT", "BRIDGE_DISCONNECTED", "BRIDGE_RESPONSE_FAILED", "BRIDGE_EMPTY_RESPONSE", "INVALID_RESPONSE",
+        "REQUEST_TIMEOUT", "BRIDGE_DISCONNECTED", "BRIDGE_RESPONSE_FAILED", "BRIDGE_EMPTY_RESPONSE", "INVALID_RESPONSE", "CANCEL_NOT_DELIVERED",
     ):
         reply = {**reply, "status": "unknown", "hint": "先用原任务 ID 查询状态。没有任务 ID 时可用 hongyan task status latest，并核对作品与账单。请勿直接重发转录。"}
-    should_persist = action not in ("status", "task_status")
-    return build_compact_result(action, slug or action, reply, out_dir=out_dir, should_persist=should_persist)
+    should_persist = action not in ("status", "task_status") and reply.get("code") != "CANCELLED"
+    return build_compact_result(action, slug or action, reply, out_dir=out_dir, should_persist=should_persist, runtime_dir=runtime_dir)
 
 
 def doctor_diagnostics(runtime_dir=None):
     diag = helper_diagnostics()
     paths = endpoint_paths(runtime_dir)
-    home = Path.home()
-    nm_candidates = [
-        home / "Library/Application Support/Google/Chrome/NativeMessagingHosts/com.hongyan.agent.json",
-        home / "Library/Application Support/Microsoft Edge/NativeMessagingHosts/com.hongyan.agent.json",
-        home / "Library/Application Support/BraveSoftware/Brave-Browser/NativeMessagingHosts/com.hongyan.agent.json",
-        home / ".config/google-chrome/NativeMessagingHosts/com.hongyan.agent.json",
-        home / ".config/chromium/NativeMessagingHosts/com.hongyan.agent.json",
-    ]
-    manifests = [str(p) for p in nm_candidates if _safe_is_file(p)]
+    manifests = [str(p) for p in _native_manifest_paths() if _safe_is_file(p)]
     status_res = execute_command("status", {"selftest": False}, runtime_dir=runtime_dir, timeout_seconds=8.0)
     bridge_running = bool(status_res.get("ok"))
     next_step = "已就绪，可直接运行采集命令。"
     if status_res.get("code") == "BRIDGE_PERMISSION_DENIED":
         next_step = status_res.get("error") or next_step
-    elif not manifests and sys.platform != "win32":
-        next_step = "未检测到 Native Messaging 注册清单，请先运行安装命令 install.py。"
     elif not bridge_running:
-        next_step = status_res.get("hint") or status_res.get("error") or "请打开已安装红研扩展的浏览器，并在扩展设置中开启「AI Agent 连接」。"
+        next_step = status_res.get("hint") or status_res.get("error") or _offline_bridge_hint()
     running = (status_res.get("data") or {}).get("helperVersion") if bridge_running else None
     if running and running != diag["version"]:
         # Files on disk were upgraded, but the browser still runs the previous connection process.
@@ -1808,7 +2241,7 @@ def doctor_diagnostics(runtime_dir=None):
 
 
 def build_parser():
-    parser = argparse.ArgumentParser(prog="hongyan", description="红研小红书/抖音 AI Agent 数据获取命令行")
+    parser = argparse.ArgumentParser(prog="hongyan", description="红研小红书/抖音/哔哩哔哩 AI Agent 数据获取命令行")
     parser.add_argument("--runtime-dir", help="覆盖本地桥接运行目录（调试用）")
     parser.add_argument("--json", action="store_true", help="输出标准 JSON（默认即输出 JSON）")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -1817,33 +2250,33 @@ def build_parser():
     sub.add_parser("doctor", help="一站式诊断三端技能、MCP 注册、PATH 与浏览器扩展连接状态（零平台请求）")
     p_preflight = sub.add_parser("preflight", help="采集前核对调研目标所需证据和红研能力，零平台请求")
     p_preflight.add_argument("--goal", required=True, choices=RESEARCH_GOALS)
-    p_preflight.add_argument("--platform", help="xhs 或 douyin")
+    p_preflight.add_argument("--platform", help="xhs、douyin 或 bilibili")
     p_status.add_argument("--selftest", action="store_true", help="包含自检标记")
 
-    p_current = sub.add_parser("current", help="读取当前已打开的小红书或抖音页面已加载的内容")
+    p_current = sub.add_parser("current", help="读取当前已打开的小红书、抖音或哔哩哔哩页面已加载的内容")
     p_current.add_argument("--tab", type=int, help="指定浏览器标签页 ID")
     p_current.add_argument("--out", help="自定义落盘目录")
     p_current.add_argument("--images", action="store_true", help="保存当前选中小红书作品的原图证据")
     p_current.add_argument("--ocr", action="store_true", help="保存图页并用已就绪的本地助手识别文字")
 
-    p_search = sub.add_parser("search", help="小红书/抖音关键词搜索采样（最多 80 篇）")
-    p_search.add_argument("--platform", required=True, help="xhs 或 douyin")
+    p_search = sub.add_parser("search", help="小红书/抖音/哔哩哔哩关键词搜索采样（最多 80 篇）")
+    p_search.add_argument("--platform", required=True, help="xhs、douyin 或 bilibili")
     p_search.add_argument("--query", required=True, help="搜索关键词")
     p_search.add_argument("--mode", choices=("topics", "accounts"), default="topics", help="保留旧版选题或对标模式，实际范围见采集回执")
     p_search.add_argument("--sort", choices=("auto", "general", "top", "dual"), default=DEFAULT_SEARCH_SORT, help="指定榜单，默认仅采综合池")
     p_search.add_argument("--limit", type=int, default=DEFAULT_SEARCH_LIMIT, help="采样上限（1-80，默认 8）")
     p_search.add_argument("--out", help="自定义落盘目录")
 
-    p_suggest = sub.add_parser("suggest", help="获取小红书/抖音原生搜索下拉长尾联想词")
-    p_suggest.add_argument("--platform", required=True, help="xhs 或 douyin")
+    p_suggest = sub.add_parser("suggest", help="获取小红书/抖音/哔哩哔哩原生搜索下拉长尾联想词")
+    p_suggest.add_argument("--platform", required=True, help="xhs、douyin 或 bilibili")
     p_suggest.add_argument("--query", required=True, help="主搜索词")
     p_suggest.add_argument("--az", action="store_true", help="展开 A-Z 后缀长尾词（耗时会相应增加）")
     p_suggest.add_argument("--tab", type=int, help="复用已打开的对应搜索标签页 ID")
     p_suggest.add_argument("--out", help="自定义落盘目录")
 
     p_author = sub.add_parser("author", help="获取博主主页作品样本与红研确定性统计总览")
-    p_author.add_argument("--url", help="小红书或抖音博主主页链接")
-    p_author.add_argument("--platform", help="xhs 或 douyin（与 --author-id 配合）")
+    p_author.add_argument("--url", help="小红书、抖音或哔哩哔哩博主主页链接")
+    p_author.add_argument("--platform", help="xhs、douyin 或 bilibili（与 --author-id 配合）")
     p_author.add_argument("--author-id", help="博主 ID")
     p_author.add_argument("--tab", type=int, help="直读已打开的博主页标签 ID（0 额外请求）")
     p_author.add_argument("--out", help="自定义落盘目录")
@@ -1902,6 +2335,8 @@ def build_parser():
 
 
 def main(argv=None):
+    if hasattr(sys.stdout, "reconfigure") and not sys.stdout.isatty():
+        sys.stdout.reconfigure(encoding="utf-8")
     parser = build_parser()
     args = parser.parse_args(argv)
     if args.command == "mcp":

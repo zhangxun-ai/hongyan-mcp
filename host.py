@@ -24,8 +24,8 @@ import time
 
 HOST_NAME = "com.hongyan.agent"
 PROTOCOL_VERSION = 1
-HELPER_VERSION = "2026.12.21.2"
-HELPER_CAPABILITIES = ("asrQuoteId", "xhsSessionShare", "selfUpdate")
+HELPER_VERSION = "2026.12.22.10"
+HELPER_CAPABILITIES = ("asrQuoteId", "xhsSessionShare", "selfUpdate", "asyncCancel", "orderedCancel")
 MANAGED_UPDATE_FILES = ("host.py", "cli.py", "mcp_server.py", "SKILL.md", "README.md")
 MAX_UPDATE_FILE_BYTES = 512 * 1024
 MAX_UPDATE_TOTAL_BYTES = 2 * 1024 * 1024
@@ -340,8 +340,8 @@ def endpoint_paths(runtime_dir=None, env=None, instance_id=None):
         "dir": base,
         "socket": sock_path,
         "endpoint": base / "endpoint.json",
-        "inbox": base / "inbox",
-        "outbox": base / "outbox",
+        "inbox": base / (f"inbox-{instance_id}" if instance_id else "inbox"),
+        "outbox": base / (f"outbox-{instance_id}" if instance_id else "outbox"),
     }
 
 
@@ -401,6 +401,10 @@ class AgentBridgeHost:
         self.write_lock = threading.Lock()
         self.pending_lock = threading.Lock()
         self.pending = {}
+        # Serialize request publication with cancellation, never with the response wait.
+        self.dispatch_lock = threading.Lock()
+        self.cancelled_until = {}
+        self.pause_dispatch_until = 0.0
         self.stop_event = threading.Event()
         self.server_sock = None
         self.transport = "unix" if hasattr(socket, "AF_UNIX") and os.name != "nt" else "tcp"
@@ -418,18 +422,10 @@ class AgentBridgeHost:
             os.chmod(runtime_dir, 0o700)
         except OSError:
             pass
+        # Each live browser profile must receive its own requests and cancels.
+        # A second Host must not read, consume or clear this instance's inbox.
         for sub in ("inbox", "outbox"):
-            sub_dir = self.paths[sub]
-            sub_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
-            try:
-                os.chmod(sub_dir, 0o700)
-            except OSError:
-                pass
-            for stale in sub_dir.glob("*.json"):
-                try:
-                    stale.unlink()
-                except OSError:
-                    pass
+            self.paths[sub].mkdir(mode=0o700)
 
         if self.transport == "unix":
             sock_path = self.paths["socket"]
@@ -478,18 +474,9 @@ class AgentBridgeHost:
                 "startedAt": int(time.time() * 1000),
             }
 
+        meta["helperCapabilities"] = list(HELPER_CAPABILITIES)
         endpoint_file = self.paths["endpoint"]
-        tmp = endpoint_file.with_suffix(".tmp")
-        tmp.write_text(json.dumps(meta, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-        try:
-            os.chmod(tmp, 0o600)
-        except OSError:
-            pass
-        os.replace(tmp, endpoint_file)
-        try:
-            os.chmod(endpoint_file, 0o600)
-        except OSError:
-            pass
+        _atomic_write_bytes(endpoint_file, (json.dumps(meta, ensure_ascii=False) + "\n").encode("utf-8"))
 
     def cleanup_ipc(self):
         if self.server_sock:
@@ -505,7 +492,7 @@ class AgentBridgeHost:
                     sock_path.unlink()
             except OSError:
                 pass
-        # Only remove shared endpoint.json and maildrop files if we are still the active owner
+        # Only remove shared endpoint.json if we are still the active owner
         # (prevents closing an auxiliary Chrome window from breaking a live Ego Lite bridge).
         ep = self.paths["endpoint"]
         is_owner = False
@@ -520,14 +507,47 @@ class AgentBridgeHost:
                 ep.unlink()
             except OSError:
                 pass
-            for sub in ("inbox", "outbox"):
-                sub_dir = self.paths[sub]
-                if sub_dir.is_dir():
-                    for stale in sub_dir.glob("*"):
-                        try:
-                            stale.unlink()
-                        except OSError:
-                            pass
+        for sub in ("inbox", "outbox"):
+            try:
+                self.paths[sub].rmdir()  # Only empty mailboxes created by this instance.
+            except OSError:
+                pass
+
+    @staticmethod
+    def cancel_reply():
+        return {"ok": False, "status": "cancelled", "code": "CANCELLED", "error": "已收到取消请求"}
+
+    def cancel_request(self, target):
+        # Separate socket/FS workers can receive a cancellation before registration.
+        # Keep it beyond the longest valid IPC deadline, even after the caller exits.
+        with self.dispatch_lock:
+            now = time.monotonic()
+            while self.cancelled_until:
+                first = next(iter(self.cancelled_until))
+                if self.cancelled_until[first] > now:
+                    break
+                self.cancelled_until.pop(first)
+            self.cancelled_until.pop(target, None)
+            if len(self.cancelled_until) < 4096:
+                self.cancelled_until[target] = now + 610
+            else:
+                self.pause_dispatch_until = now + 610
+            with self.pending_lock:
+                entry = self.pending.get(target)
+            if entry:
+                try:
+                    self.send_native({"type": "cancel", "protocolVersion": PROTOCOL_VERSION, "requestId": target})
+                except Exception:
+                    # Keep the request pending for a real response or the timeout retry.
+                    return {"ok": False, "code": "CANCEL_NOT_DELIVERED", "requestId": target}
+                with self.pending_lock:
+                    entry = self.pending.pop(target, None)
+                    if entry:
+                        event, holder = entry
+                        holder["response"] = self.cancel_reply()
+                        event.set()
+            # This confirms dispatch to the port, never remote ASR settlement.
+            return {"ok": True, "status": "cancel_requested" if entry else "not_pending", "requestId": target}
 
     def process_ipc_request(self, req):
         if not isinstance(req, dict):
@@ -547,21 +567,36 @@ class AgentBridgeHost:
                 "transport": self.transport,
                 "extension": self.extension_info,
             }
+        if action == "bridge_cancel":
+            payload = req.get("payload")
+            target = payload.get("requestId") if isinstance(payload, dict) else None
+            if not isinstance(target, str) or not target or len(target) > 128:
+                return {"ok": False, "code": "INVALID_REQUEST", "error": "待取消的 requestId 无效"}
+            return self.cancel_request(target)
 
         request_id = str(req.get("requestId") or secrets.token_hex(16))
         need = req.get("requiredCapability")
         if need and need not in self.extension_info.get("capabilities", []):
             return {"ok": False, "code": "BRIDGE_UPDATE_REQUIRED", "error": "扩展未确认支持此操作，请更新并重新连接。"}
-        timeout = float(req.get("timeoutSeconds") or DEFAULT_TIMEOUT_SECONDS)
-        timeout = max(5.0, min(timeout, 600.0))
+        timeout = max(.05, min(float(req.get("timeoutSeconds") or DEFAULT_TIMEOUT_SECONDS), 600.0))
         payload = req.get("payload") if isinstance(req.get("payload"), dict) else {}
-
         event = threading.Event()
         holder = {}
-        with self.pending_lock:
-            self.pending[request_id] = (event, holder)
-
-        try:
+        with self.dispatch_lock:
+            now = time.monotonic()
+            if self.cancelled_until.get(request_id, 0) > now:
+                return self.cancel_reply()
+            if now < self.pause_dispatch_until:
+                return {"ok": False, "code": "BRIDGE_BUSY", "error": "取消请求过多，已暂停新任务"}
+            # A maildrop file may have waited before the worker read it.
+            if req.get("deadlineMs") is not None:
+                timeout = min(timeout, req["deadlineMs"] / 1000 - time.time())
+                if timeout <= 0:
+                    return {"ok": False, "code": "REQUEST_TIMEOUT", "error": "请求已过期，未提交"}
+            with self.pending_lock:
+                if request_id in self.pending:
+                    return {"ok": False, "code": "INVALID_REQUEST", "error": "请求编号重复"}
+                self.pending[request_id] = (event, holder)
             try:
                 self.send_native({
                     "type": "request",
@@ -570,26 +605,19 @@ class AgentBridgeHost:
                     "action": action,
                     "payload": payload,
                 })
-            except Exception as exc:
-                return {
-                    "ok": False,
-                    "code": "BRIDGE_SEND_FAILED",
-                    "error": f"发送到红研扩展失败：{exc}",
-                }
+            except Exception:
+                with self.pending_lock:
+                    self.pending.pop(request_id, None)
+                return {"ok": False, "code": "BRIDGE_SEND_FAILED", "error": "发送到红研扩展失败"}
 
+        try:
             if not event.wait(timeout):
-                try:
-                    self.send_native({
-                        "type": "cancel",
-                        "protocolVersion": PROTOCOL_VERSION,
-                        "requestId": request_id,
-                    })
-                except Exception:
-                    pass
+                acknowledged = self.cancel_request(request_id)
                 return {
                     "ok": False,
                     "code": "REQUEST_TIMEOUT",
-                    "error": "等待红研扩展响应超时，请先查询任务状态",
+                    "error": "等待红研扩展响应超时，请先查询任务状态" if acknowledged["ok"] else
+                             "扩展响应超时且取消未送达，请先核对任务与账单",
                 }
 
             return holder.get("response") or {
@@ -625,25 +653,38 @@ class AgentBridgeHost:
     def handle_fs_request(self, req_file):
         req_id = req_file.name[:-len(".req.json")]
         out_file = self.paths["outbox"] / f"{req_id}.res.json"
+        tmp = None
         try:
-            if req_file.is_symlink():
+            if req_file.is_symlink() or not req_file.is_file():
                 return
             req = json.loads(req_file.read_text(encoding="utf-8"))
-        except Exception:
-            req = None
+            if not isinstance(req, dict) or req.get("requestId") != req_id:
+                return
+            response = self.process_ipc_request(req)
+            # The .req file doubles as a receipt subscription. The CLI removes
+            # it before abandoning a response, including delayed cancellation ACKs.
+            if not req_file.exists():
+                return
+            fd, tmp = tempfile.mkstemp(dir=str(out_file.parent), suffix=".res.tmp")
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                json.dump(response, f, ensure_ascii=False, separators=(",", ":"))
+            with self.dispatch_lock:
+                if self.cancelled_until.get(req_id, 0) > time.monotonic() or not req_file.exists():
+                    return
+                os.replace(tmp, out_file)
+                tmp = None
+            # A concurrent abandon may have raced the atomic publication.
+            if not req_file.exists():
+                out_file.unlink(missing_ok=True)
+        except (OSError, TypeError, ValueError, RecursionError):
+            return
         finally:
             try:
-                req_file.unlink()
+                req_file.unlink(missing_ok=True)
+                if tmp:
+                    os.unlink(tmp)
             except OSError:
                 pass
-        response = self.process_ipc_request(req)
-        tmp = out_file.with_suffix(".tmp")
-        tmp.write_text(json.dumps(response, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
-        try:
-            os.chmod(tmp, 0o600)
-        except OSError:
-            pass
-        os.replace(tmp, out_file)
 
     def fs_ipc_loop(self):
         seen = set()
@@ -910,6 +951,8 @@ def main(argv=None):
     parser.add_argument("--runtime-dir", help="Override runtime directory (for isolated QA)")
     args, _unknown = parser.parse_known_args(argv)
     if args.doctor:
+        if hasattr(sys.stdout, "reconfigure") and not sys.stdout.isatty():
+            sys.stdout.reconfigure(encoding="utf-8")
         print(json.dumps(doctor(args.runtime_dir), ensure_ascii=False, indent=2))
         return 0
     host = AgentBridgeHost(sys.stdin.buffer, sys.stdout.buffer, runtime_dir=args.runtime_dir)
