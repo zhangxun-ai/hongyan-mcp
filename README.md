@@ -13,8 +13,9 @@
 [![Chrome Web Store](https://img.shields.io/badge/Chrome_Web_Store-Hongyan-4285F4?logo=googlechrome&logoColor=white)](https://chromewebstore.google.com/detail/pjdbnlfpofkgcglogmdgplamgabooceo)
 [![Edge Add-ons](https://img.shields.io/badge/Edge_Add--ons-Hongyan-0078D7?logo=microsoftedge&logoColor=white)](https://microsoftedge.microsoft.com/addons/detail/hongyan-%E2%80%94-content-researc/gbdlhnjghmnfhcmndcpjnhbgnfiojdfn)
 [![Official Guide](https://img.shields.io/badge/Docs-5--Min_Setup_Guide-E11D48)](https://extensions.zhangxun.org/hongyan/ai-agent-mcp/)
+[![Case Playbook](https://img.shields.io/badge/Showcase-4_Before%2FAfter_Cases-10B981)](https://extensions.zhangxun.org/hongyan/mcp-cases/)
 
-**English** | [简体中文](README.zh-CN.md) | [Prompt Cookbook](examples/prompts.md) | [Security Policy](SECURITY.md)
+**English** | [简体中文](README.zh-CN.md) | [Before vs. After Cases](https://extensions.zhangxun.org/hongyan/mcp-cases/) | [Prompt Cookbook](examples/prompts.md) | [Security Policy](SECURITY.md)
 
 </div>
 
@@ -64,6 +65,7 @@ flowchart LR
 Install Hongyan in your desktop browser and open **Settings → AI Agent Connection** to enable the bridge and copy your 32-character Extension ID:
 
 - **Official Website & Illustrated Setup Guide**: https://extensions.zhangxun.org/hongyan/ai-agent-mcp/
+- **4 Real-World Before/After Visual Cases**: https://extensions.zhangxun.org/hongyan/mcp-cases/
 - **Chrome Web Store**: [Install Hongyan for Chrome](https://chromewebstore.google.com/detail/pjdbnlfpofkgcglogmdgplamgabooceo)
 - **Microsoft Edge Add-ons**: [Install Hongyan for Edge](https://microsoftedge.microsoft.com/addons/detail/hongyan-%E2%80%94-content-researc/gbdlhnjghmnfhcmndcpjnhbgnfiojdfn)
 - **Offline Signed CRX Releases**: [zhangxun-ai/Hongyan-extension](https://github.com/zhangxun-ai/Hongyan-extension/releases)

@@ -10,7 +10,7 @@
 [![MCP](https://img.shields.io/badge/MCP-2025--11--25-6f42c1)](https://modelcontextprotocol.io/)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-[English](README.md) | **简体中文** | [实战提示词库](examples/prompts.md) | [安全架构](SECURITY.md) | [5 分钟图文教程](https://extensions.zhangxun.org/hongyan/ai-agent-mcp/)
+[English](README.md) | **简体中文** | [4 大实战对比案例](https://extensions.zhangxun.org/hongyan/mcp-cases/) | [实战提示词库](examples/prompts.md) | [安全架构](SECURITY.md) | [5 分钟图文教程](https://extensions.zhangxun.org/hongyan/ai-agent-mcp/)
 
 </div>
 
@@ -59,6 +59,7 @@ flowchart LR
 
 1. 安装红研扩展并打开浏览器侧栏：
    - **官网 5 分钟图文教程**：https://extensions.zhangxun.org/hongyan/ai-agent-mcp/
+   - **4 大实战对比案例（含输入、有无 MCP 对比与可视化成品）**：https://extensions.zhangxun.org/hongyan/mcp-cases/
    - **Chrome 应用商店**：[前往安装](https://chromewebstore.google.com/detail/pjdbnlfpofkgcglogmdgplamgabooceo)
    - **Microsoft Edge 加载项**：[前往安装](https://microsoftedge.microsoft.com/addons/detail/hongyan-%E2%80%94-content-researc/gbdlhnjghmnfhcmndcpjnhbgnfiojdfn)
    - **GitHub 官方签名离线包**：[zhangxun-ai/Hongyan-extension](https://github.com/zhangxun-ai/Hongyan-extension/releases)
