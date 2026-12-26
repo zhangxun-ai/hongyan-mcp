@@ -1,5 +1,7 @@
 # Ready-to-Use Prompt Cookbook / 实战提示词库
 
+**第一次用？** 打开[小红书选题实例](xiaohongshu.md)，用一组同主题笔记找对标账号、查评论、整理飞书选题清单。第一次先查已有字幕，不做新转录。下方进阶示例中涉及原图保存、OCR、转录的请求，请按实际需要选用。
+
 Copy and paste any prompt below into **Claude Code**, **Codex**, **Cursor**, or **WorkBuddy** after connecting `hongyan-mcp`.
 
 ---

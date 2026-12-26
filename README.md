@@ -21,6 +21,12 @@
 
 ---
 
+## Find comparable creators on Xiaohongshu
+
+[小红书对标账号怎么找？博主分析、评论选题和视频文案提取](examples/xiaohongshu.md)
+
+Start with eight posts in a niche. Check up to three creator profiles for missing follower counts. Pick one post and use reader questions to plan a follow-up. The [Chinese walkthrough](examples/xiaohongshu.md) includes copyable prompts that skip paid transcription. Live access requires the Hongyan Pro extension and local helper.
+
 ## What you can do
 
 Choose from 23 apps in Hongyan, including DeepSeek Harness, TRAE China, Doubao Work desktop, WorkBuddy and Codex. Connect your AI client to the [Hongyan browser extension](https://extensions.zhangxun.org/hongyan/) with Python 3.10+ and Native Messaging. The extension uses your browser session without exporting cookies.

@@ -16,6 +16,16 @@
 
 ---
 
+## 先试一次小红书博主分析
+
+[小红书对标账号怎么找？](examples/xiaohongshu.md) 从 8 篇笔记筛选低粉爆款，比较博主最近 3 篇笔记，再用评论原话选出一个能验证的题目。文中还有小红书视频转文字和同步飞书多维表格的例子。
+
+已连接红研专业版和本机助手时，打开博主主页，可以直接问桌面 AI。
+
+> 用红研看这个博主最近 3 篇笔记，列标题、日期和原帖入口。只看主页，不转录。
+
+[DeepSeek Harness 连接步骤](https://extensions.zhangxun.org/hongyan/ai-agent-mcp/#deepseek-harness) · [小红书博主分析 Skill](https://skillhub.cn/skills/indiv-hongyan/hongyan)
+
 ## 用红研做什么
 
 本地助手用 Python 3.10+ 标准库运行，通过 Native Messaging 连接[红研扩展](https://extensions.zhangxun.org/hongyan/)，复用桌面浏览器登录状态，无需导出 Cookie。
