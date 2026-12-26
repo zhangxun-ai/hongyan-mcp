@@ -66,15 +66,15 @@ flowchart LR
 
 如果已通过红研配置过 `hongyan`，先在电脑上的 AI 里说「只检查红研连接，告诉我版本，不读取网页」。已有可用连接时不用重复安装。
 
-- [通用 Skill ZIP](https://github.com/zhangxun-ai/hongyan-mcp/releases/download/v2026.12.26.13/hongyan-skill.zip) 只含 `SKILL.md` 和 MIT 许可。需要文件夹的应用请先解压，再选中包含 `SKILL.md` 的文件夹。也可在独立项目中用 `npx skills add zhangxun-ai/hongyan-mcp --skill hongyan`。从仓库安装时，工具可能把仓库中的其他文件也一起复制。
-- [豆包工作电脑版 Skill 1.1.0](https://github.com/zhangxun-ai/hongyan-mcp/releases/download/v2026.12.26.13/hongyan-doubao-skill.zip) 适合没有自定义连接器入口、可以执行本机脚本的账号。在「插件 · 技能 → + 添加 → 上传技能」导入。在「新工作任务」选「本地电脑」，选择「红研内容调研」。包内含本地查询脚本、图标和技能说明，不发起转录或写入。
+- [通用 Skill ZIP](https://github.com/zhangxun-ai/hongyan-mcp/releases/download/v2026.12.27.2/hongyan-skill.zip) 只含 `SKILL.md` 和 MIT 许可。需要文件夹的应用请先解压，再选中包含 `SKILL.md` 的文件夹。也可在独立项目中用 `npx skills add zhangxun-ai/hongyan-mcp --skill hongyan`。从仓库安装时，工具可能把仓库中的其他文件也一起复制。
+- [豆包工作电脑版 Skill 1.1.0](https://github.com/zhangxun-ai/hongyan-mcp/releases/download/v2026.12.27.2/hongyan-doubao-skill.zip) 适合没有自定义连接器入口、可以执行本机脚本的账号。在「插件 · 技能 → + 添加 → 上传技能」导入。在「新工作任务」选「本地电脑」，选择「红研内容调研」。包内含本地查询脚本、图标和技能说明，不发起转录或写入。
 - [腾讯 SkillHub](https://skillhub.cn/skills/indiv-hongyan/hongyan) 也提供[视频逐字稿](https://skillhub.cn/skills/indiv-hongyan/hongyan-video-transcript)和[飞书选题库](https://skillhub.cn/skills/indiv-hongyan/hongyan-feishu-sync)专用技能。
 
-[两个 ZIP 的 SHA-256](https://github.com/zhangxun-ai/hongyan-mcp/releases/download/v2026.12.26.13/SHA256SUMS.txt) · 上述压缩包不安装扩展和助手。联网调研需红研专业版，使用 AI 和转录可能另外消耗额度。
+[两个 ZIP 的 SHA-256](https://github.com/zhangxun-ai/hongyan-mcp/releases/download/v2026.12.27.2/SHA256SUMS.txt) · 上述压缩包不安装扩展和助手。联网调研需红研专业版，使用 AI 和转录可能另外消耗额度。
 
 ### 第二步：选你用的 AI
 
-以下步骤适用于扩展 `26.12.26.2` 和助手 `2026.12.26.13`。如果商店仍提供 26.12.26.1，点「下载助手并复制安装指引」按原流程操作，也可看下方「独立安装与排障」。更新到 26.12.26.2 后才会看到 23 款应用的选择列表。使用电脑上的本地对话，普通网页聊天、手机 App 和云电脑无法连接这台电脑的助手。
+以下步骤适用于扩展 `26.12.26.2` 和助手 `2026.12.26.13` 或更高版本。如果商店仍提供 26.12.26.1，点「下载助手并复制安装指引」按原流程操作，也可看下方「独立安装与排障」。更新到 26.12.26.2 后才会看到 23 款应用的选择列表。使用电脑上的本地对话，普通网页聊天、手机 App 和云电脑无法连接这台电脑的助手。
 
 1. 初次连接时，在「先选你用的电脑应用」里选一款。点「下载助手并复制安装提示词」，把安装包留在「下载」文件夹，不用解压。
 2. 按红研提示打开能执行本机命令的 AI，新建对话并粘贴发送。只允许本次安装需要的操作。装好后回红研点「我装好了，重新检测」。
@@ -100,7 +100,7 @@ flowchart LR
 <details>
 <summary>独立安装与排障（22 个客户端代码，豆包工作手动添加）</summary>
 
-普通会员用上面的扩展步骤即可。独立安装请保留 Python 3.10+ 环境。使用 PyPI 时运行 `python -m pip install --upgrade hongyan-mcp==2026.12.26.13`，把下面的 `python3 install.py` 换成 `hongyan-install`。从源码安装时，先运行 `git clone https://github.com/zhangxun-ai/hongyan-mcp.git` 和 `cd hongyan-mcp`。
+普通会员用上面的扩展步骤即可。独立安装请保留 Python 3.10+ 环境。使用 PyPI 时运行 `python -m pip install --upgrade hongyan-mcp==2026.12.27.2`，把下面的 `python3 install.py` 换成 `hongyan-install`。从源码安装时，先运行 `git clone https://github.com/zhangxun-ai/hongyan-mcp.git` 和 `cd hongyan-mcp`。
 
 按浏览器选一条命令，换成你用的客户端代码，先预览。以下 ID 用于对应商店版，自加载扩展请核对浏览器中的实际 ID。
 
@@ -172,6 +172,8 @@ python3 install.py --extension-id gbdlhnjghmnfhcmndcpjnhbgnfiojdfn --browser edg
 
 ### 逐字稿与费用
 
+从助手 `2026.12.27.2` 起，缺少字幕时摘要会注明口播尚未核实。只查主页、标题或评论时保持 `transcript=false`。转录或云端取稿前先核对用户授权的作品、处理方式和费用范围。工具参数仍由调用方设置，请保留红研内的费用确认。
+
 优先使用已有字幕和缓存稿。YouTube 不支持本地转录，云端获取原稿和语音转录都可能消耗积分。只允许本地转录时传 `asrMode="local"`。五平台版扩展会汇总同批费用，按你设置的自动放行额度判断是否需要确认。
 
 任务等待确认时，先查看 `costEstimate`。用户同意后，用原 `taskId` 续跑，传入 `confirmCloudAsr=true`，并将 `costEstimate.quoteId` 传给 `asrQuoteId`。报价过期或有变动时，先去掉确认参数续跑，获取新报价。结算不明时先核对原任务和账单，避免重复提交。
@@ -205,7 +207,7 @@ python3 install.py --extension-id gbdlhnjghmnfhcmndcpjnhbgnfiojdfn --browser edg
 python3 -m unittest discover -s tests -v
 
 # 在临时隔离环境检查已构建的 wheel
-python3 tests/check_wheel.py dist/hongyan_mcp-2026.12.26.13-py3-none-any.whl
+python3 tests/check_wheel.py dist/hongyan_mcp-2026.12.27.2-py3-none-any.whl
 ```
 
 ---

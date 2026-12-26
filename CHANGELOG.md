@@ -2,6 +2,13 @@
 
 All notable changes to `hongyan-mcp` are documented in this file.
 
+## [2026.12.27.2] - 2026-12-27
+
+- Missing subtitles now produce a factual note in the digest. Tool descriptions, prompts and the Skill ask agents to stay within the user’s authorization for transcription or cloud retrieval. This update leaves the extension’s billing controls and the twelve-tool interface unchanged.
+- Fixed the version and checksum of the registry publisher used in release automation. Added downloadable Skill archives and links to the three SkillHub workflows.
+- 视频无稿时仅注明口播尚未核实。只查主页、标题或评论时默认不转录。转录或云端取稿前先核对用户授权的作品、处理方式和费用范围。扩展费用设置和 12 个工具的调用接口保持不变。
+- 固定注册表发布工具版本并校验下载包。提供通用和豆包工作电脑版 Skill 压缩包及三个 SkillHub 入口。
+
 ## [2026.12.26.13] - 2026-12-27
 
 ### English

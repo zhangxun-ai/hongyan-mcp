@@ -67,19 +67,21 @@ Install Hongyan from one of the sources below. In the sidebar, go to **设置 �
 
 > **Note on Licensing & Scope**: This repository (`hongyan-mcp`: MCP server, CLI, Native Messaging host, installer, and `SKILL.md`) is **100% open source under the MIT License**. Live browser-side research actions (batch sampling, enrichment, transcripts, and AI Agent bridge execution) require an active Hongyan Pro account inside the browser extension. Local zero-request tools (`hongyan_preflight`, `hongyan_evidence`, `hongyan doctor`) run completely offline.
 
+Since `2026.12.27.2`, missing subtitles are reported as a gap in the evidence. For titles or comments only, keep `transcript=false`. The agent instructions require permission for the selected works, processing method and cost before requesting transcription or cloud retrieval. Client calls can still set these parameters. Check your extension’s billing preferences.
+
 ### Optional Agent Skill downloads
 
 If your AI already has a working `hongyan` connection, ask it to check the helper version without reading any pages. You can keep that connection.
 
-- [General Skill ZIP](https://github.com/zhangxun-ai/hongyan-mcp/releases/download/v2026.12.26.13/hongyan-skill.zip) includes only `SKILL.md` and the MIT license. Extract it if your client expects a folder. The command `npx skills add zhangxun-ai/hongyan-mcp --skill hongyan` also works in a project, though a repository install can copy additional source files.
-- [Doubao Work desktop Skill 1.1.0](https://github.com/zhangxun-ai/hongyan-mcp/releases/download/v2026.12.26.13/hongyan-doubao-skill.zip) includes a local, read-only Python wrapper, an icon and instructions. Import it under 插件 · 技能 → + 添加 → 上传技能 and choose 本地电脑 for your task. The wrapper does not start transcription or write back to the library.
+- [General Skill ZIP](https://github.com/zhangxun-ai/hongyan-mcp/releases/download/v2026.12.27.2/hongyan-skill.zip) includes only `SKILL.md` and the MIT license. Extract it if your client expects a folder. The command `npx skills add zhangxun-ai/hongyan-mcp --skill hongyan` also works in a project, though a repository install can copy additional source files.
+- [Doubao Work desktop Skill 1.1.0](https://github.com/zhangxun-ai/hongyan-mcp/releases/download/v2026.12.27.2/hongyan-doubao-skill.zip) includes a local, read-only Python wrapper, an icon and instructions. Import it under 插件 · 技能 → + 添加 → 上传技能 and choose 本地电脑 for your task. The wrapper does not start transcription or write back to the library.
 - [SkillHub](https://skillhub.cn/skills/indiv-hongyan/hongyan) also offers dedicated [transcript](https://skillhub.cn/skills/indiv-hongyan/hongyan-video-transcript) and [Feishu](https://skillhub.cn/skills/indiv-hongyan/hongyan-feishu-sync) workflows in Chinese.
 
-[ZIP checksums](https://github.com/zhangxun-ai/hongyan-mcp/releases/download/v2026.12.26.13/SHA256SUMS.txt) · Both downloads require a separate local bridge and the Hongyan Pro extension for live research. AI and transcription charges may apply.
+[ZIP checksums](https://github.com/zhangxun-ai/hongyan-mcp/releases/download/v2026.12.27.2/SHA256SUMS.txt) · Both downloads require a separate local bridge and the Hongyan Pro extension for live research. AI and transcription charges may apply.
 
 ### 2. Choose your AI app
 
-These steps match extension `26.12.26.2` and helper `2026.12.26.13`. If the store still serves 26.12.26.1, use its existing installation guide or the standalone setup below. The 23-app selector requires 26.12.26.2 or later. Use a local desktop session. A regular web chat, phone or cloud workspace cannot start the helper on this computer.
+These steps match extension `26.12.26.2` and helper `2026.12.26.13` or later. If the store still serves 26.12.26.1, use its existing installation guide or the standalone setup below. The 23-app selector requires 26.12.26.2 or later. Use a local desktop session. A regular web chat, phone or cloud workspace cannot start the helper on this computer.
 
 1. Under 先选你用的电脑应用, select your app and click 下载助手并复制安装提示词. Leave the ZIP in Downloads.
 2. Follow the prompts in Hongyan. Paste the copied text into a new chat with an AI that can run local commands. Review the permissions before allowing installation. Return to Hongyan and click 我装好了，重新检测.
@@ -97,7 +99,7 @@ These steps match extension `26.12.26.2` and helper `2026.12.26.13`. If the stor
 <details>
 <summary>Standalone installation and 22 client codes</summary>
 
-Skip this section if you used the extension to install the helper. Keep the Python 3.10+ environment available to the host. For PyPI, use `python -m pip install --upgrade hongyan-mcp==2026.12.26.13` and replace `python3 install.py` below with `hongyan-install`. For source installs, first run `git clone https://github.com/zhangxun-ai/hongyan-mcp.git` followed by `cd hongyan-mcp`.
+Skip this section if you used the extension to install the helper. Keep the Python 3.10+ environment available to the host. For PyPI, use `python -m pip install --upgrade hongyan-mcp==2026.12.27.2` and replace `python3 install.py` below with `hongyan-install`. For source installs, first run `git clone https://github.com/zhangxun-ai/hongyan-mcp.git` followed by `cd hongyan-mcp`.
 
 Pick one command for your browser, substitute your client code and preview the plan. The IDs below match the respective stores. Check your actual extension ID for an unpacked build.
 
@@ -283,7 +285,7 @@ Visit the [Hongyan MCP listing on Glama](https://glama.ai/mcp/servers/zhangxun-a
 python3 -m unittest discover -s tests -v
 
 # Test an existing wheel in a disposable environment
-python3 tests/check_wheel.py dist/hongyan_mcp-2026.12.26.13-py3-none-any.whl
+python3 tests/check_wheel.py dist/hongyan_mcp-2026.12.27.2-py3-none-any.whl
 
 # Smoke-test the stdio MCP server directly
 printf '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25"}}\n{"jsonrpc":"2.0","id":2,"method":"tools/list"}\n' | python3 mcp_server.py
