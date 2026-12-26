@@ -1073,7 +1073,7 @@ def render_digest_markdown(action, data, works, gaps, receipt, preview=None):
         elif tr.get("status") == "unavailable":
             lines.extend(["", f"**视频逐字稿缺失**：{tr.get('error') or '未知原因'}"])
         elif action == "current_page" and len(works) == 1 and item.get("type") == "video":
-            lines.extend(["", f"**逐字稿自动补齐提示**：当前视频无现成免费字幕或缓存稿；若需深度理解、总结或拆解内容，请无需等待用户要求，立即调用 `hongyan_enrich_works(targets=[\"{key}\"], transcript=True)` 自动提取逐字稿。"])
+            lines.extend(["", "**视频逐字稿**：本次未取得逐字稿，口播内容尚未核实。"])
         comment_items = item.get("commentItems") or []
         coverage = comment_coverage(item)
         if coverage:
