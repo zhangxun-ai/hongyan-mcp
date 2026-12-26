@@ -67,6 +67,16 @@ Install Hongyan from one of the sources below. In the sidebar, go to **设置 �
 
 > **Note on Licensing & Scope**: This repository (`hongyan-mcp`: MCP server, CLI, Native Messaging host, installer, and `SKILL.md`) is **100% open source under the MIT License**. Live browser-side research actions (batch sampling, enrichment, transcripts, and AI Agent bridge execution) require an active Hongyan Pro account inside the browser extension. Local zero-request tools (`hongyan_preflight`, `hongyan_evidence`, `hongyan doctor`) run completely offline.
 
+### Optional Agent Skill downloads
+
+If your AI already has a working `hongyan` connection, ask it to check the helper version without reading any pages. You can keep that connection.
+
+- [General Skill ZIP](https://github.com/zhangxun-ai/hongyan-mcp/releases/download/v2026.12.26.13/hongyan-skill.zip) includes only `SKILL.md` and the MIT license. Extract it if your client expects a folder. The command `npx skills add zhangxun-ai/hongyan-mcp --skill hongyan` also works in a project, though a repository install can copy additional source files.
+- [Doubao Work desktop Skill 1.1.0](https://github.com/zhangxun-ai/hongyan-mcp/releases/download/v2026.12.26.13/hongyan-doubao-skill.zip) includes a local, read-only Python wrapper, an icon and instructions. Import it under 插件 · 技能 → + 添加 → 上传技能 and choose 本地电脑 for your task. The wrapper does not start transcription or write back to the library.
+- [SkillHub](https://skillhub.cn/skills/indiv-hongyan/hongyan) also offers dedicated [transcript](https://skillhub.cn/skills/indiv-hongyan/hongyan-video-transcript) and [Feishu](https://skillhub.cn/skills/indiv-hongyan/hongyan-feishu-sync) workflows in Chinese.
+
+[ZIP checksums](https://github.com/zhangxun-ai/hongyan-mcp/releases/download/v2026.12.26.13/SHA256SUMS.txt) · Both downloads require a separate local bridge and the Hongyan Pro extension for live research. AI and transcription charges may apply.
+
 ### 2. Choose your AI app
 
 These steps match extension `26.12.26.2` and helper `2026.12.26.13`. If the store still serves 26.12.26.1, use its existing installation guide or the standalone setup below. The 23-app selector requires 26.12.26.2 or later. Use a local desktop session. A regular web chat, phone or cloud workspace cannot start the helper on this computer.

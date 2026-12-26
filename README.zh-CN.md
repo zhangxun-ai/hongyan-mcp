@@ -62,6 +62,16 @@ flowchart LR
 
 > **开源范围说明**：本仓库（`hongyan-mcp`：MCP Server、CLI、Native Messaging Host、安装脚本与 `SKILL.md`）按 **MIT 协议完全开源免费**。浏览器侧的在线采集、批量补采、逐字稿与 AI Agent 连接执行依赖红研桌面扩展及专业版权限；本地离线工具（`hongyan_preflight`、`hongyan_evidence`、`hongyan doctor`）无需联网即可独立运行。
 
+### 可选 · 下载红研 Skill
+
+如果已通过红研配置过 `hongyan`，先在电脑上的 AI 里说「只检查红研连接，告诉我版本，不读取网页」。已有可用连接时不用重复安装。
+
+- [通用 Skill ZIP](https://github.com/zhangxun-ai/hongyan-mcp/releases/download/v2026.12.26.13/hongyan-skill.zip) 只含 `SKILL.md` 和 MIT 许可。需要文件夹的应用请先解压，再选中包含 `SKILL.md` 的文件夹。也可在独立项目中用 `npx skills add zhangxun-ai/hongyan-mcp --skill hongyan`。从仓库安装时，工具可能把仓库中的其他文件也一起复制。
+- [豆包工作电脑版 Skill 1.1.0](https://github.com/zhangxun-ai/hongyan-mcp/releases/download/v2026.12.26.13/hongyan-doubao-skill.zip) 适合没有自定义连接器入口、可以执行本机脚本的账号。在「插件 · 技能 → + 添加 → 上传技能」导入。在「新工作任务」选「本地电脑」，选择「红研内容调研」。包内含本地查询脚本、图标和技能说明，不发起转录或写入。
+- [腾讯 SkillHub](https://skillhub.cn/skills/indiv-hongyan/hongyan) 也提供[视频逐字稿](https://skillhub.cn/skills/indiv-hongyan/hongyan-video-transcript)和[飞书选题库](https://skillhub.cn/skills/indiv-hongyan/hongyan-feishu-sync)专用技能。
+
+[两个 ZIP 的 SHA-256](https://github.com/zhangxun-ai/hongyan-mcp/releases/download/v2026.12.26.13/SHA256SUMS.txt) · 上述压缩包不安装扩展和助手。联网调研需红研专业版，使用 AI 和转录可能另外消耗额度。
+
 ### 第二步：选你用的 AI
 
 以下步骤适用于扩展 `26.12.26.2` 和助手 `2026.12.26.13`。如果商店仍提供 26.12.26.1，点「下载助手并复制安装指引」按原流程操作，也可看下方「独立安装与排障」。更新到 26.12.26.2 后才会看到 23 款应用的选择列表。使用电脑上的本地对话，普通网页聊天、手机 App 和云电脑无法连接这台电脑的助手。
