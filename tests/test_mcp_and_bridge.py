@@ -12,6 +12,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
@@ -35,11 +36,11 @@ class TestMcpProtocol(unittest.TestCase):
             self.assertEqual(resp["result"]["serverInfo"]["name"], "hongyan-agent-bridge")
             self.assertIn("tools", resp["result"]["capabilities"])
 
-    def test_tools_list_includes_all_11_tools_and_annotations(self):
+    def test_tools_list_includes_all_12_tools_and_annotations(self):
         state = {"protocol": "2025-11-25"}
         resp = mcp_server.handle_rpc({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}, state=state)
         tools = resp["result"]["tools"]
-        self.assertEqual(len(tools), 11)
+        self.assertEqual(len(tools), 12)
         for tool in tools:
             self.assertIn("name", tool)
             self.assertIn("description", tool)
@@ -60,7 +61,15 @@ class TestMcpProtocol(unittest.TestCase):
         self.assertIn("instructions", init_25)
         self.assertTrue({"tools", "prompts", "resources"}.issubset(init_25["capabilities"].keys()))
         prompts = mcp_server.handle_rpc({"jsonrpc": "2.0", "id": 11, "method": "prompts/list"}, state=state)["result"]["prompts"]
-        self.assertEqual(len(prompts), 4)
+        self.assertCountEqual([p["name"] for p in prompts], [
+            "profile_review", "topic_quick_scan", "work_deep_breakdown",
+            "comment_pain_points", "low_follower_benchmark",
+        ])
+        profile = next(t for t in tools if t["name"] == "hongyan_author_overview")
+        fields = profile["inputSchema"]["properties"]
+        self.assertEqual(fields["sort"]["enum"], ["latest", "page", "top"])
+        self.assertEqual((fields["limit"]["minimum"], fields["limit"]["maximum"]), (1, 50))
+        self.assertEqual(fields["profileRunDir"]["type"], "string")
         templates = mcp_server.handle_rpc({"jsonrpc": "2.0", "id": 12, "method": "resources/templates/list"}, state=state)["result"]
         self.assertEqual(templates, {"resourceTemplates": []})
 
@@ -113,8 +122,79 @@ class TestMcpProtocol(unittest.TestCase):
         )
         lines = [json.loads(line) for line in proc.stdout.strip().splitlines()]
         self.assertEqual([msg["id"] for msg in lines], [1, 2, 3, 4])
-        self.assertEqual(len(lines[2]["result"]["tools"]), 11)
+        self.assertEqual(len(lines[2]["result"]["tools"]), 12)
         self.assertEqual(lines[3]["result"]["structuredContent"]["status"], "conditional")
+
+
+class TestFivePlatformTools(unittest.TestCase):
+    def call_tool(self, name, arguments):
+        return mcp_server.handle_rpc({
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": {"name": name, "arguments": arguments},
+        }, state={"protocol": "2025-11-25"})["result"]
+
+    @patch.object(mcp_server, "execute_command", return_value={"ok": True})
+    def test_five_platform_search_payload(self, execute):
+        props = mcp_server.TOOL_BY_NAME["hongyan_search_sample"]["inputSchema"]["properties"]
+        self.assertEqual(set(props["platform"]["enum"]), {"xhs", "douyin", "bilibili", "youtube", "tiktok"})
+        self.assertIn("latest", props["sort"]["enum"])
+        self.assertIn("week", props["timeRange"]["enum"])
+        for platform in props["platform"]["enum"]:
+            result = self.call_tool("hongyan_search_sample", {
+                "platform": platform, "query": "travel", "sort": "latest", "timeRange": "week",
+            })
+            self.assertFalse(result["isError"])
+            self.assertEqual(execute.call_args.args, ("search_sample", {
+                "platform": "xiaohongshu" if platform == "xhs" else platform, "query": "travel",
+                "mode": "topics", "sort": "latest", "timeRange": "week", "limit": 8,
+            }))
+
+    @patch.object(mcp_server, "execute_command", return_value={"ok": True})
+    def test_save_then_read_by_returned_id(self, execute):
+        props = mcp_server.TOOL_BY_NAME["hongyan_read_library"]["inputSchema"]["properties"]
+        self.assertEqual(set(props["kind"]["enum"]), {"monitor", "topics", "reports", "study", "vocab"})
+        topic = {"title": "Travel tips", "note": "private", "sourceUrl": "https://www.youtube.com/watch?v=zjkBMFhNj_g"}
+        self.assertFalse(self.call_tool("hongyan_save_topic", topic)["isError"])
+        self.assertEqual(execute.call_args.args, ("library_save_topic", topic))
+        receipt = cli.build_compact_result("library_save_topic", "topic", {
+            "ok": True, "data": {**topic, "saved": True, "created": True, "briefId": "manual:abc"},
+        }, should_persist=False)
+        self.assertTrue(receipt["saved"] and receipt["created"])
+        self.assertNotIn("note", receipt)
+        self.assertFalse(self.call_tool("hongyan_read_library", {"kind": "topics", "id": receipt["briefId"]})["isError"])
+        self.assertEqual(execute.call_args.args, ("library_read", {
+            "kind": "topics", "query": "", "limit": 30, "id": "manual:abc",
+        }))
+
+    def test_library_links_keep_part_time_and_original_creator(self):
+        items = [
+            {"sourceUrl": "https://www.bilibili.com/video/BV1xx411c7mD/?p=2&from=test"},
+            {"term": "travel", "videoId": "zjkBMFhNj_g", "timestampSec": 125,
+             "sourceUrl": "https://www.youtube.com/watch?v=zjkBMFhNj_g&t=125s&si=tracking"},
+            {"sourceUrl": "https://www.tiktok.com/@demo/video/7577791234567891234?lang=zh"},
+        ]
+        receipt = cli.build_compact_result("library_read", "library", {
+            "ok": True, "data": {"items": items, "totalCount": 7},
+        }, should_persist=False)
+        self.assertEqual(receipt["totalCount"], 7)
+        self.assertEqual([row["sourceUrl"] for row in receipt["itemsPreview"]], [
+            "https://www.bilibili.com/video/BV1xx411c7mD/?p=2",
+            "https://www.youtube.com/watch?v=zjkBMFhNj_g&t=125s",
+            "https://www.tiktok.com/@demo/video/7577791234567891234",
+        ])
+        self.assertEqual(receipt["itemsPreview"][1]["timestampSec"], 125)
+
+    @patch.object(mcp_server, "execute_command", return_value={"ok": True})
+    def test_quote_needs_explicit_confirmation_for_original_task(self, execute):
+        payload = {"taskId": "pending", "confirmCloudAsr": True, "asrQuoteId": "quote1"}
+        for invalid in ({"taskId": "pending", "confirmCloudAsr": True},
+                        {"taskId": "pending", "asrQuoteId": "quote1"}, {**payload, "retryFailed": True}):
+            result = self.call_tool("hongyan_resume_task", invalid)
+            self.assertTrue(result["isError"])
+            self.assertEqual(result["structuredContent"]["code"], "INVALID_INPUT")
+        execute.assert_not_called()
+        self.assertFalse(self.call_tool("hongyan_resume_task", payload)["isError"])
+        self.assertEqual(execute.call_args.args, ("task_resume", payload))
 
 
 class TestLocalEvidenceEngine(unittest.TestCase):
@@ -371,7 +451,7 @@ class TestXiaohongshuLinksAndSilentUpdate(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp)
             (home / ".workbuddy").mkdir(parents=True)
-            targets = install.client_targets("workbuddy", home=home, with_mcp=True)["mcp"]
+            targets = install.client_targets("workbuddy", home=home, with_mcp=True)["mcp"]["workbuddy"]
             self.assertIn(home / ".workbuddy/mcp.json", targets)
             self.assertNotIn(home / ".workbuddy/.mcp.json", targets)
             diag = host.helper_diagnostics(home=home, clients=("workbuddy",))

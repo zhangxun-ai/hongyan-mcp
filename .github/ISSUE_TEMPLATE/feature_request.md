@@ -6,7 +6,7 @@ labels: enhancement
 ---
 
 ## Use Case
-Describe the Xiaohongshu / Douyin research workflow you want your AI agent to handle.
+Describe the research workflow and platform(s) you want your AI agent to handle.
 
 ## Proposed Solution
 Describe the MCP tool, CLI flag, or client integration you have in mind.

@@ -2,7 +2,7 @@ FROM python:3.12-slim
 
 LABEL io.modelcontextprotocol.server.name="io.github.zhangxun-ai/hongyan-mcp" \
       org.opencontainers.image.title="hongyan-mcp" \
-      org.opencontainers.image.description="Zero-dependency local stdio MCP server for Xiaohongshu (RedNote) and Douyin content research" \
+      org.opencontainers.image.description="Zero-dependency local stdio MCP server for Xiaohongshu (RedNote), Douyin, Bilibili, YouTube and TikTok content research" \
       org.opencontainers.image.source="https://github.com/zhangxun-ai/hongyan-mcp" \
       org.opencontainers.image.licenses="MIT"
 

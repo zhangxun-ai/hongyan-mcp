@@ -25,13 +25,16 @@ import time
 from urllib.parse import parse_qs, urlencode, urlsplit
 
 try:
-    from host import HELPER_VERSION, PROTOCOL_VERSION, default_runtime_dir, endpoint_paths, helper_diagnostics, send_line_json
+    from host import CLIENT_NAMES, HELPER_VERSION, PROTOCOL_VERSION, default_runtime_dir, endpoint_paths, helper_diagnostics, send_line_json
 except ImportError:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
-    from host import HELPER_VERSION, PROTOCOL_VERSION, default_runtime_dir, endpoint_paths, helper_diagnostics, send_line_json
+    from host import CLIENT_NAMES, HELPER_VERSION, PROTOCOL_VERSION, default_runtime_dir, endpoint_paths, helper_diagnostics, send_line_json
 
 DEFAULT_SEARCH_LIMIT = 8
 DEFAULT_SEARCH_SORT = "general"
+PROFILE_SORTS = ("latest", "page", "top")
+PROFILE_LIMIT = 50
+SEARCH_TIME_RANGES = ("all", "day", "week", "month", "half_year")
 RANKABLE_WORK_METRICS = ("likes", "collects", "comments", "shares", "views")
 RESEARCH_GOALS = {
     "work_evidence": (
@@ -103,15 +106,32 @@ class BridgeError(Exception):
         self.extra = extra or {}
 
 
+PLATFORM_ALIASES = {
+    "xhs": "xiaohongshu",
+    "xiaohongshu": "xiaohongshu",
+    "小红书": "xiaohongshu",
+    "dy": "douyin",
+    "douyin": "douyin",
+    "抖音": "douyin",
+    "bili": "bilibili",
+    "bilibili": "bilibili",
+    "b站": "bilibili",
+    "哔哩哔哩": "bilibili",
+    "yt": "youtube",
+    "youtube": "youtube",
+    "油管": "youtube",
+    "tk": "tiktok",
+    "tiktok": "tiktok",
+}
+LIBRARY_KINDS = ("monitor", "topics", "reports", "study", "vocab")
+
+
 def normalize_platform(value):
     raw = str(value or "").strip().lower()
-    if raw in ("xhs", "xiaohongshu", "小红书"):
-        return "xiaohongshu"
-    if raw in ("dy", "douyin", "抖音"):
-        return "douyin"
-    if raw in ("bili", "bilibili", "b站", "哔哩哔哩"):
-        return "bilibili"
-    raise BridgeError("INVALID_PLATFORM", "平台仅支持 xhs、douyin 或 bilibili")
+    hit = PLATFORM_ALIASES.get(raw)
+    if hit:
+        return hit
+    raise BridgeError("INVALID_PLATFORM", "平台仅支持 xhs、douyin、bilibili、youtube 或 tiktok")
 
 
 def research_preflight(goal, platform=None):
@@ -506,6 +526,7 @@ def _engagement_key(item, primary="likes"):
         _numeric_metric(m_primary),
         _numeric_metric(work_metric(item, "comments")),
         _numeric_metric(work_metric(item, "likes")),
+        _numeric_metric(work_metric(item, "views")),
         work_publication_date(item)[0],
     )
 
@@ -558,9 +579,13 @@ def compact_work_entry(item):
         entry["imageCoverage"] = coverage
     if (coverage := comment_coverage(item)) is not None:
         entry["commentCoverage"] = coverage
-    for field in ("sourcePools", "generalRank", "topRank"):
+    for field in ("sourcePools", "generalRank", "topRank", "pinned"):
         if field in item:
             entry[field] = item[field]
+    if isinstance(item.get("outlier"), dict):
+        entry["outlier"] = item["outlier"]
+    if isinstance(item.get("chapters"), list) and item["chapters"]:
+        entry["chapterCount"] = len(item["chapters"])
     if isinstance(duration, (int, float)) and duration > 0:
         entry["durationSec"] = round(float(duration), 1)
     if body:
@@ -593,28 +618,39 @@ def merge_transcript_paragraphs(segments, fallback_text="", target_chars=260, ma
         return str(fallback_text or "").strip()
     paragraphs = []
     buf = []
+    zh_buf = []
     buf_len = 0
     para_start_ms = None
     for seg in segments:
         text = str(seg.get("text") or "").strip()
         if not text:
             continue
-        start_ms = int(seg.get("startMs") or 0)
+        zh_text = str(seg.get("zh") or "").strip()
+        start_ms = int(seg.get("startMs") if seg.get("startMs") is not None else round(float(seg.get("start") or 0) * 1000))
         if para_start_ms is None:
             para_start_ms = start_ms
         buf.append(text)
+        if zh_text:
+            zh_buf.append(zh_text)
         buf_len += len(text)
         elapsed_sec = (start_ms - para_start_ms) / 1000.0
         ends_sentence = text[-1] in "。！？.!?"
         if (buf_len >= target_chars and ends_sentence) or buf_len >= target_chars + 120 or elapsed_sec >= max_span_sec:
             mins, secs = divmod(para_start_ms // 1000, 60)
-            paragraphs.append(f"`[{mins:02d}:{secs:02d}]` " + " ".join(buf))
+            block = f"`[{mins:02d}:{secs:02d}]` " + " ".join(buf)
+            if zh_buf:
+                block += "\n> " + " ".join(zh_buf)
+            paragraphs.append(block)
             buf = []
+            zh_buf = []
             buf_len = 0
             para_start_ms = None
     if buf and para_start_ms is not None:
         mins, secs = divmod(para_start_ms // 1000, 60)
-        paragraphs.append(f"`[{mins:02d}:{secs:02d}]` " + " ".join(buf))
+        block = f"`[{mins:02d}:{secs:02d}]` " + " ".join(buf)
+        if zh_buf:
+            block += "\n> " + " ".join(zh_buf)
+        paragraphs.append(block)
     return "\n\n".join(paragraphs) if paragraphs else str(fallback_text or "").strip()
 
 
@@ -721,6 +757,17 @@ IMAGE_EVIDENCE_CODES = {
 }
 
 
+_SLIDE_DECK_CUE_RE = re.compile(r"(每页|每一页|见图|如图|左滑|后滑|图里|图中|简历|清单|表格|流程图|脑图|模板)")
+
+
+def _needs_image_ocr_hint(title, body, total_images):
+    if not total_images:
+        return False
+    if len(body) < 20 or (total_images >= 3 and len(body) < 120):
+        return True
+    return bool(total_images >= 4 and _SLIDE_DECK_CUE_RE.search(f"{title} {body}"))
+
+
 def detect_work_gaps(works):
     gaps = []
     for item in works:
@@ -737,8 +784,10 @@ def detect_work_gaps(works):
                 gaps.append({"noteKey": key, "kind": "image_evidence_incomplete",
                              "detail": f"《{title}》已保存 {images['saved']}/{images['total'] or '未知'} 页 · {reason}"})
         elif images and images["total"]:
+            is_image_heavy = _needs_image_ocr_hint(item.get("title") or "", body, images["total"])
+            ocr_hint = "；核心信息可能在配图中，需提取简历、清单或长图文字时请补调 hongyan_enrich_works 传 ocr=true" if is_image_heavy else ""
             gaps.append({"noteKey": key, "kind": "image_only_note" if len(body) < 20 else "image_pages_unread",
-                         "detail": f"《{title}》已知 {images['total']} 张配图均未读，图中内容尚未核对"})
+                         "detail": f"《{title}》已知 {images['total']} 张配图均未读，图中内容尚未核对{ocr_hint}"})
         coverage = comment_coverage(item)
         if coverage:
             retrieved = coverage["retrieved"]
@@ -769,12 +818,55 @@ def is_author_comment(comment):
     return bool(comment.get("isAuthor") or comment.get("authorRole") == "author" or comment.get("role") in ("作者", "author"))
 
 
-def format_comment(index, comment, positions, shown_positions):
+def comment_author_url(platform, comment):
+    if not isinstance(comment, dict):
+        return ""
+    plat = "xiaohongshu" if platform in ("xiaohongshu", "xhs") else str(platform or "").strip().lower()
+    raw_url = str(comment.get("authorUrl") or "").strip()
+    if raw_url:
+        try:
+            u = urlsplit(raw_url)
+            if u.scheme == "https" and not u.query and not u.fragment:
+                if plat == "xiaohongshu" and u.netloc == "www.xiaohongshu.com" and re.fullmatch(r"/user/profile/[0-9a-f]{24}", u.path, re.I):
+                    return f"https://www.xiaohongshu.com{u.path.lower()}"
+                if plat == "douyin" and u.netloc == "www.douyin.com" and re.fullmatch(r"/user/[A-Za-z0-9_-]{6,180}", u.path):
+                    return f"https://www.douyin.com{u.path}"
+                if plat == "bilibili" and u.netloc == "space.bilibili.com" and re.fullmatch(r"/[1-9]\d{0,15}", u.path):
+                    return f"https://space.bilibili.com{u.path}"
+                if plat == "youtube" and u.netloc == "www.youtube.com" and re.fullmatch(r"/(?:channel/UC[A-Za-z0-9_-]{22}|@[A-Za-z0-9._-]{2,60})", u.path):
+                    return f"https://www.youtube.com{u.path}"
+                if plat == "tiktok" and u.netloc == "www.tiktok.com" and re.fullmatch(r"/@[A-Za-z0-9._]{2,40}", u.path):
+                    return f"https://www.tiktok.com{u.path}"
+        except ValueError:
+            pass
+    author_id = str(comment.get("authorId") or "").strip()
+    if not author_id:
+        return ""
+    if plat == "xiaohongshu" and re.fullmatch(r"[0-9a-f]{24}", author_id, re.I):
+        return f"https://www.xiaohongshu.com/user/profile/{author_id.lower()}"
+    if plat == "douyin" and re.fullmatch(r"MS4wLjABAAAA[A-Za-z0-9_-]{10,160}", author_id):
+        return f"https://www.douyin.com/user/{author_id}"
+    if plat == "bilibili" and re.fullmatch(r"[1-9]\d{0,15}", author_id):
+        return f"https://space.bilibili.com/{author_id}"
+    if plat == "youtube":
+        if re.fullmatch(r"UC[A-Za-z0-9_-]{22}", author_id):
+            return f"https://www.youtube.com/channel/{author_id}"
+        if re.fullmatch(r"@[A-Za-z0-9._-]{2,60}", author_id):
+            return f"https://www.youtube.com/{author_id}"
+    if plat == "tiktok" and not author_id.isdigit() and re.fullmatch(r"@?[A-Za-z0-9._]{2,40}", author_id):
+        handle = author_id if author_id.startswith("@") else f"@{author_id}"
+        return f"https://www.tiktok.com/{handle}"
+    return ""
+
+
+def format_comment(index, comment, positions, shown_positions, platform=""):
     author = comment.get("authorName") or comment.get("author") or comment.get("userName") or "匿名"
     tags = ["[作者]"] if is_author_comment(comment) else []
     if comment.get("isPinned"):
         tags.append("[置顶]")
     meta = []
+    if profile_url := comment_author_url(platform, comment):
+        meta.append(f"[主页]({profile_url})")
     for key, label in (("id", "评论 ID"), ("publishedAt", "时间")):
         if comment.get(key):
             meta.append(f"{label} {comment[key]}")
@@ -801,21 +893,27 @@ def format_comment(index, comment, positions, shown_positions):
     return line + (f" · 上下文：{context}" if context else "")
 
 
-def comment_lines(comments, limit=None, selection=None):
+def comment_lines(comments, limit=None, selection=None, platform=""):
     indexed = list(enumerate(comments, 1))
     positions = {str(c["id"]): i for i, c in indexed if c.get("id")}
-    if selection is not None:
+    chosen = None
+    if selection:
         by_id = {str(comment.get("id") or comment.get("commentId") or f"sample:{i}"): (i, comment)
                  for i, comment in indexed}
-        indexed = [by_id[ref["id"]] for ref in selection if ref.get("id") in by_id][:limit]
-    elif limit is not None:
-        indexed.sort(
-            key=lambda pair: (is_author_comment(pair[1]) or bool(pair[1].get("isPinned")), _numeric_metric(pair[1].get("likeMetric") or pair[1].get("likes"))),
-            reverse=True,
-        )
-        indexed = indexed[:limit]
-    shown_positions = {i for i, _ in indexed}
-    return [format_comment(i, comment, positions, shown_positions) for i, comment in indexed]
+        picked = [by_id[ref["id"]] for ref in selection if ref.get("id") in by_id][:limit]
+        if picked:
+            chosen = picked
+    if chosen is None:
+        if limit is not None:
+            indexed.sort(
+                key=lambda pair: (is_author_comment(pair[1]) or bool(pair[1].get("isPinned")), _numeric_metric(pair[1].get("likeMetric") or pair[1].get("likes"))),
+                reverse=True,
+            )
+            chosen = indexed[:limit]
+        else:
+            chosen = indexed
+    shown_positions = {i for i, _ in chosen}
+    return [format_comment(i, comment, positions, shown_positions, platform=platform) for i, comment in chosen]
 
 
 def describe_asr(asr):
@@ -936,32 +1034,52 @@ def render_digest_markdown(action, data, works, gaps, receipt, preview=None):
         likes = metric_text(work_metric(item, "likes")) or "未知"
         collects = metric_text(work_metric(item, "collects")) or "未知"
         comments_cnt = metric_text(work_metric(item, "comments")) or "未知"
+        views_txt = metric_text(work_metric(item, "views"))
         lines.append(f"## {idx}. {title}")
         lines.append("")
         author = str(item.get("authorName") or "未知")
         link = work_link_markdown(item)
         lines.append(f"- 作者：{author}{link}")
-        stats = f"平台：{item.get('platform', '')} · 发布：{pub} · 赞 {likes} · 藏 {collects} · 评 {comments_cnt}"
+        stats = f"平台：{item.get('platform', '')} · 发布：{pub}"
+        if views_txt:
+            stats += f" · 播 {views_txt}"
+        outlier = item.get("outlier") if isinstance(item.get("outlier"), dict) else None
+        if outlier and outlier.get("label"):
+            base_m = outlier.get("baselineMedian")
+            stats += f" · 单频道爆款倍数 {outlier['label']}" + (f"（频道近况中位 {base_m}）" if base_m else "")
+        stats += f" · 赞 {likes} · 藏 {collects} · 评 {comments_cnt}"
         lines.append(f"- 标识：`{key}` · {stats}")
         content_start = len(lines)
+        chapters = item.get("chapters") if isinstance(item.get("chapters"), list) else []
+        if chapters:
+            ch_summary = " / ".join(f"[{c.get('timeLabel') or '00:00'}] {c.get('title')}" for c in chapters[:16] if c.get("title"))
+            if ch_summary:
+                lines.extend(["", f"**章节时间轴**：{ch_summary}"])
         body = str(item.get("body") or item.get("desc") or "").strip()
         if body:
             lines.extend(["", "**正文**：" + body])
         image_lines = image_evidence_lines(item)
         if image_lines:
             lines.extend(["", "**配图证据**", "", *image_lines])
+        elif is_xhs_work(item):
+            img_cov = image_coverage(item) or {}
+            img_total = img_cov.get("total") or 0
+            if _needs_image_ocr_hint(title, body, img_total):
+                lines.extend(["", f"**图文配图识字提示**：本篇含 {img_total} 张未读配图且关键细节常在图中（简历话术、清单或长图攻略）；若需提取图中文字，请补调 `hongyan_enrich_works(targets=[\"{key}\"], ocr=True)`。"])
         tr = item.get("transcript") or {}
         if tr.get("text"):
             merged = merge_transcript_paragraphs(tr.get("segments") or [], tr.get("text"))
             lines.extend(["", f"**视频逐字稿**（来源：{tr.get('source') or tr.get('model') or '未知'}）：", "", merged])
         elif tr.get("status") == "unavailable":
             lines.extend(["", f"**视频逐字稿缺失**：{tr.get('error') or '未知原因'}"])
+        elif action == "current_page" and len(works) == 1 and item.get("type") == "video":
+            lines.extend(["", f"**逐字稿自动补齐提示**：当前视频无现成免费字幕或缓存稿；若需深度理解、总结或拆解内容，请无需等待用户要求，立即调用 `hongyan_enrich_works(targets=[\"{key}\"], transcript=True)` 自动提取逐字稿。"])
         comment_items = item.get("commentItems") or []
         coverage = comment_coverage(item)
         if coverage:
             lines.extend(["", "**评论覆盖**：" + describe_comments(coverage)])
         if comment_items:
-            shown = comment_lines(comment_items, limit=20, selection=(item.get("commentEvidence") or {}).get("selection"))
+            shown = comment_lines(comment_items, limit=20, selection=(item.get("commentEvidence") or {}).get("selection"), platform=item.get("platform", ""))
             if shown:
                 lines.extend(["", f"**评论摘录（显示 {len(shown)} / 实取 {len(comment_items)} 条，编号对应完整样本）**：", *shown])
             else:
@@ -1054,15 +1172,28 @@ def render_work_markdown(item):
     if isinstance(followers, dict) and metric_text(followers):
         lines.append(f"- 作者粉丝（观测时）：{metric_text(followers)} · {followers.get('observedAt') or '时间未记录'}")
     metric_parts = []
-    for key, label in (("likes", "点赞"), ("collects", "收藏"), ("comments", "评论"), ("shares", "分享")):
+    for key, label in (("views", "播放"), ("likes", "点赞"), ("collects", "收藏"), ("comments", "评论"), ("shares", "分享")):
         m = metrics.get(key)
         text = metric_text(m)
         if text:
             prec = metric_precision(m)
             metric_parts.append(f"{label} {text} ({prec})")
+    outlier = item.get("outlier") if isinstance(item.get("outlier"), dict) else None
+    if outlier and outlier.get("label"):
+        base_m = outlier.get("baselineMedian")
+        metric_parts.append(f"单频道 Outlier {outlier['label']}" + (f" (基线中位 {base_m})" if base_m else ""))
     if metric_parts:
         lines.append("- 互动指标：" + " · ".join(metric_parts))
     lines.append("")
+
+    chapters = item.get("chapters") if isinstance(item.get("chapters"), list) else []
+    if chapters:
+        lines.append("## 视频章节时间轴")
+        lines.append("")
+        for ch in chapters:
+            if ch.get("title"):
+                lines.append(f"- `[{ch.get('timeLabel') or '00:00'}]` {ch['title']}")
+        lines.append("")
 
     body = str(item.get("body") or item.get("desc") or "").strip()
     if body:
@@ -1101,7 +1232,7 @@ def render_work_markdown(item):
         lines.extend(["## 评论覆盖", "", describe_comments(coverage), ""])
     comments = item.get("commentItems") or []
     if comments:
-        lines.extend([f"## 评论样本（实取 {len(comments)} 条）", "", *comment_lines(comments), ""])
+        lines.extend([f"## 评论样本（实取 {len(comments)} 条）", "", *comment_lines(comments, platform=item.get("platform", "")), ""])
     return "\n".join(lines)
 
 
@@ -1182,6 +1313,33 @@ def _attach_profile_followers(works, profile):
 
 _XHS_DETAIL_PATH = re.compile(r"/(?:explore|discovery/item|search_result|user/profile/[a-f\d]{24})/([a-f\d]{24})/?", re.I)
 _XHS_HOSTS = ("www.xiaohongshu.com", "xiaohongshu.com")
+_YOUTUBE_HOSTS = ("www.youtube.com", "m.youtube.com", "youtube.com", "youtu.be")
+_TIKTOK_HOSTS = ("www.tiktok.com", "m.tiktok.com", "tiktok.com")
+
+
+def _youtube_work_id(url):
+    if url.hostname == "youtu.be":
+        m = re.fullmatch(r"/([A-Za-z0-9_-]{11})/?", url.path)
+        return m[1] if m else None
+    if url.hostname not in ("www.youtube.com", "m.youtube.com", "youtube.com"):
+        return None
+    if url.path in ("/watch", "/watch/"):
+        vids = parse_qs(url.query, keep_blank_values=True).get("v", [])
+        return vids[0] if len(vids) == 1 and re.fullmatch(r"[A-Za-z0-9_-]{11}", vids[0]) else None
+    m = re.fullmatch(r"/(?:shorts|embed)/([A-Za-z0-9_-]{11})/?", url.path)
+    return m[1] if m else None
+
+
+def _tiktok_work_id(url):
+    if url.hostname not in _TIKTOK_HOSTS:
+        return None
+    m = re.fullmatch(r"/(?:@[A-Za-z0-9._]{1,64}/)?(?:video|photo)/([0-9]{15,25})/?", url.path)
+    if m:
+        return m[1]
+    if url.hostname == "m.tiktok.com":
+        m2 = re.fullmatch(r"/v/([0-9]{15,25})(?:\.html)?/?", url.path, re.I)
+        return m2[1] if m2 else None
+    return None
 
 
 def _douyin_work_id(url):
@@ -1199,6 +1357,17 @@ def _page_url(url):
         return ""
     query = parse_qs(url.query, keep_blank_values=True)
     params = ""
+    if url.hostname in _YOUTUBE_HOSTS:
+        vid = _youtube_work_id(url)
+        if vid:
+            return f"https://www.youtube.com/watch?v={vid}"
+        if url.path in ("/playlist", "/playlist/") and "list" in query:
+            lists = query["list"]
+            if len(lists) == 1 and re.fullmatch(r"[A-Za-z0-9_-]{10,64}", lists[0]):
+                return f"https://www.youtube.com/playlist?list={lists[0]}"
+        return url._replace(netloc="www.youtube.com", query="", fragment="").geturl()
+    if url.hostname in _TIKTOK_HOSTS:
+        return url._replace(netloc="www.tiktok.com", query="", fragment="").geturl()
     if url.hostname == "www.douyin.com" and "modal_id" in query:
         work_id = _douyin_work_id(url)
         if not work_id:
@@ -1221,8 +1390,14 @@ def _library_source_fields(value):
             url = urlsplit(str(copy[key]))
             if url.hostname in _XHS_HOSTS and _XHS_DETAIL_PATH.fullmatch(url.path):
                 copy = portable_work({**copy, "platform": "xiaohongshu"})
-            elif url.hostname in (*_XHS_HOSTS, "www.douyin.com", "www.bilibili.com", "space.bilibili.com"):
+            elif url.hostname in (*_XHS_HOSTS, "www.douyin.com", "www.bilibili.com", "space.bilibili.com", *_YOUTUBE_HOSTS, *_TIKTOK_HOSTS):
                 copy[key] = _page_url(url)
+                # Rebuild vocabulary deep links from the validated work and second, never from arbitrary query parameters.
+                second = copy.get("timestampSec")
+                if (key == "sourceUrl" and copy.get("term") and url.hostname in _YOUTUBE_HOSTS
+                        and copy[key] and _youtube_work_id(url) == copy.get("videoId") and copy.get("videoId")
+                        and type(second) is int and 0 < second <= 604800):
+                    copy[key] += f"&t={second}s"
         except ValueError:
             copy[key] = ""
     return copy
@@ -1513,6 +1688,8 @@ def persist_run(action, slug, data, receipt, out_dir=None, runtime_dir=None):
     files["rawJson"] = str(raw_path)
 
     summary_lines = [f"# 红研数据采集摘要 · {action}", "", *receipt_lines(receipt)]
+    if action == "library_save_topic" and receipt.get("saved") and receipt.get("briefId"):
+        summary_lines.append(f"- 已存入灵感暂存箱 · {receipt.get('title', '')} · `{receipt['briefId']}`")
     if data.get("platform"):
         summary_lines.append(f"- 平台：{data.get('platform')}")
     if data.get("keyword"):
@@ -1525,20 +1702,38 @@ def persist_run(action, slug, data, receipt, out_dir=None, runtime_dir=None):
     if isinstance(data.get("asrSummary"), dict):
         summary_lines.append("- 转录汇总：" + describe_asr(data["asrSummary"]))
     if works:
-        sorted_works = sort_works_by_engagement(works, primary="likes")
+        has_any_likes = any(metric_precision(work_metric(w, "likes")) != "unknown" for w in works)
+        has_any_views = any(metric_precision(work_metric(w, "views")) != "unknown" for w in works)
+        primary_key = "views" if not has_any_likes and has_any_views else "likes"
+        basis_label = "可见播放量级" if primary_key == "views" else "可见点赞量级"
+        selection = receipt.get("selection")
+        if selection:
+            by_key = {w.get("noteKey") or w.get("id"): w for w in works}
+            sorted_works = [by_key[key] for key in selection["noteKeys"]]
+            kind = {"page": "本次页面顺序", "latest": "最近发布", "top": basis_label}[selection["sort"]]
+            heading = f"本次选出的 {len(sorted_works)} 条作品（按{kind}）"
+        else:
+            sorted_works = sort_works_by_engagement(works, primary=primary_key)[:10]
+            heading = f"Top 10 作品速览（按{basis_label}排序，约数和下限的真实名次可能重叠）"
         summary_lines.append(f"- 已落盘作品数：{len(works)}")
+        if selection and selection.get("notice"):
+            summary_lines.append("- " + selection["notice"])
         summary_lines.append("")
-        summary_lines.append("## Top 10 作品速览（按可见点赞量级排序，约数和下限的真实名次可能重叠）")
+        summary_lines.append(f"## {heading}")
         summary_lines.append("")
-        for idx, item in enumerate(sorted_works[:10], 1):
+        for idx, item in enumerate(sorted_works, 1):
+            views_txt = metric_text(work_metric(item, "views"))
             likes = metric_text(work_metric(item, "likes")) or "未知"
             collects = metric_text(work_metric(item, "collects")) or "未知"
             comments = metric_text(work_metric(item, "comments")) or "未知"
+            out = item.get("outlier") if isinstance(item.get("outlier"), dict) else None
+            out_label = str(out.get("label") or "").strip() if out else ""
             pub = work_publication_text(item)
             author = item.get("authorName") or ""
             title = item.get('title') or '未命名'
             links = work_link_markdown(item)
-            summary_lines.append(f"{idx}. {title} · {author} · {pub} · 赞 {likes} · 藏 {collects} · 评 {comments}"
+            extra = (f" · 播 {views_txt}" if views_txt else "") + (f" · Outlier {out_label}" if out_label else "")
+            summary_lines.append(f"{idx}. {title} · {author} · {pub}{extra} · 赞 {likes} · 藏 {collects} · 评 {comments}"
                                  f" (`{item.get('noteKey') or item.get('id') or ''}`){links}")
     if suggestions is not None:
         summary_lines.append(f"- 原生联想词数：{len(suggestions)}")
@@ -1562,7 +1757,7 @@ def persist_run(action, slug, data, receipt, out_dir=None, runtime_dir=None):
                     meta_parts = [p for p in (author, f"`{rec_id}`" if rec_id else "", url) if p]
                     summary_lines.append(f"{idx}. **{title}**" + (" · " + " · ".join(meta_parts) if meta_parts else ""))
                 else:
-                    title = entry.get("title") or entry.get("sourceTitle") or "未命名记录"
+                    title = entry.get("title") or entry.get("sourceTitle") or entry.get("term") or "未命名记录"
                     rec_id = entry.get("id") or entry.get("reportId") or ""
                     author = entry.get("authorName") or ""
                     platform = entry.get("platform") or ""
@@ -1592,7 +1787,8 @@ def persist_run(action, slug, data, receipt, out_dir=None, runtime_dir=None):
         "platform": data.get("platform", ""),
         "keyword": data.get("keyword", ""),
         "workCount": len(works),
-        "count": len(works) if works else (len(suggestions) if suggestions is not None else len(library_items or [])),
+        "count": 1 if action == "library_save_topic" and receipt.get("saved") else (
+            len(works) if works else (len(suggestions) if suggestions is not None else len(library_items or []))),
     }
     manifest_path = base / "manifest.json"
     files["manifestJson"] = str(manifest_path)
@@ -1609,8 +1805,8 @@ def persist_run(action, slug, data, receipt, out_dir=None, runtime_dir=None):
     return str(base), files
 
 
-def compact_works_preview(works, limit=10):
-    ordered = sort_works_by_engagement(works, primary="likes")
+def compact_works_preview(works, limit=10, *, preserve_order=False, primary="likes"):
+    ordered = list(works) if preserve_order else sort_works_by_engagement(works, primary=primary)
     return [compact_work_entry(item) for item in ordered[:limit]]
 
 
@@ -1680,7 +1876,7 @@ def report_work_links(work):
         if not source or not has_matching_work_source(work):
             return "", ""
         url = urlsplit(source)
-        return (_page_url(url), "") if url.hostname in ("www.douyin.com", "www.bilibili.com") else ("", "")
+        return (_page_url(url), "") if url.hostname in ("www.douyin.com", "www.bilibili.com", *_YOUTUBE_HOSTS, *_TIKTOK_HOSTS) else ("", "")
     share = ""
     try:
         url = urlsplit(source)
@@ -1722,6 +1918,12 @@ def has_matching_work_source(work):
     if url.hostname == "www.douyin.com":
         work_id = _douyin_work_id(url)
         return bool(work_id and key == "dy:" + work_id)
+    if url.hostname in _YOUTUBE_HOSTS:
+        vid = _youtube_work_id(url)
+        return bool(vid and key == "yt:" + vid)
+    if url.hostname in _TIKTOK_HOSTS:
+        tk_id = _tiktok_work_id(url)
+        return bool(tk_id and key == "tk:" + tk_id)
     return False
 
 
@@ -1845,10 +2047,7 @@ def _evidence_location(run, workspace_only, runtime_dir):
     return parent / folder.name, parent, True
 
 
-def read_run_evidence(run, *, note_key=None, section="works", page=None, at_ms=None,
-                      comment_id=None, contains=None, start_date=None, end_date=None,
-                      followers_below=None, allow_approximate_bounds=False, require_source=False, rank_by=None,
-                      offset=0, limit=10, workspace_only=False, runtime_dir=None):
+def _load_work_run(run, workspace_only, runtime_dir):
     """Read the two fixed files of an already completed local handoff."""
     try:
         folder, anchor, allow_siblings = _evidence_location(run, workspace_only, runtime_dir)
@@ -1862,6 +2061,14 @@ def read_run_evidence(run, *, note_key=None, section="works", page=None, at_ms=N
             raise BridgeError("RUN_NOT_READABLE", "红研作品清单格式无效。")
     except (OSError, RuntimeError, ValueError, TypeError, OverflowError):
         raise BridgeError("RUN_NOT_READABLE", "无法读取红研结果，请提供已完成的红研落盘目录。") from None
+    return folder, anchor, allow_siblings, manifest, works
+
+
+def read_run_evidence(run, *, note_key=None, section="works", page=None, at_ms=None,
+                      comment_id=None, contains=None, start_date=None, end_date=None,
+                      followers_below=None, allow_approximate_bounds=False, require_source=False, rank_by=None,
+                      offset=0, limit=10, workspace_only=False, runtime_dir=None):
+    folder, anchor, allow_siblings, manifest, works = _load_work_run(run, workspace_only, runtime_dir)
 
     if page is not None and section != "images" or at_ms is not None and section != "transcript" or comment_id is not None and section != "comments":
         raise BridgeError("INVALID_EVIDENCE_QUERY", "页码、时间点和评论编号必须与读取栏目对应。")
@@ -2044,12 +2251,18 @@ def read_run_evidence(run, *, note_key=None, section="works", page=None, at_ms=N
             result["transcriptSource"] = transcript.get("source")
         elif section == "comments":
             comments = work.get("commentItems") or []
+            work_platform = work.get("platform", "")
             def identity(row, index):
                 return str(row.get("id") or row.get("commentId") or f"sample:{index + 1}")
-            rows = [{"id": identity(row, i), **{key: row[key] for key in (
-                "text", "content", "role", "authorName", "parentId", "rootId", "context", "publishedAt", "likes", "likeMetric") if key in row}}
-                for i, row in enumerate(comments) if (not comment_id or identity(row, i) == comment_id)
-                and matches(row.get("text") or row.get("content"))]
+            rows = []
+            for i, row in enumerate(comments):
+                cid = identity(row, i)
+                if (not comment_id or cid == comment_id) and matches(row.get("text") or row.get("content")):
+                    entry = {"id": cid, **{key: row[key] for key in (
+                        "text", "content", "role", "authorName", "authorId", "parentId", "rootId", "context", "publishedAt", "likes", "likeMetric") if key in row}}
+                    if profile_url := comment_author_url(work_platform, row):
+                        entry["authorUrl"] = profile_url
+                    rows.append(entry)
             result["coverage"] = comment_coverage(work)
             if comment_id and rows:
                 by_id = {identity(row, i): row for i, row in enumerate(comments)}
@@ -2084,7 +2297,158 @@ def _safe_platform_tab(tab):
     return row
 
 
-def build_compact_result(action, slug, reply, out_dir=None, should_persist=True, runtime_dir=None):
+def _profile_target(data):
+    """A public identity travels with the receipt, never the browser's current tab."""
+    if data.get("pageType") != "profile":
+        return None
+    platform = data.get("platform")
+    author = data.get("authorId") or (data.get("profile") or {}).get("authorId")
+    if platform not in PLATFORM_ALIASES.values() or not author:
+        return None
+    target = {"platform": platform, "authorId": author}
+    try:
+        url = urlsplit(data.get("url") or "")
+        if url.hostname in (*_XHS_HOSTS, "www.douyin.com", "space.bilibili.com", *_YOUTUBE_HOSTS, *_TIKTOK_HOSTS):
+            public = _page_url(url._replace(query="", fragment=""))
+            if public:
+                target["url"] = public
+    except ValueError:
+        pass
+    return target
+
+
+def _publication_instant(work, day):
+    # Do not break a same-day tie with midnight, likes, an edit date or the ID.
+    if any(row.get("precision") in ("day", "relative") for row in work.get("publicationEvidence") or []):
+        return None
+    raw = str(work.get("publishedAt") or "").strip()
+    if not day or raw == day or publication_day(raw) != day:
+        return None
+    if raw.isdigit():
+        return int(raw) / (1000 if int(raw) >= 10**11 else 1)
+    value = re.sub(r"([+-]\d{2})(\d{2})$", r"\1:\2", raw.upper().replace("Z", "+00:00"))
+    return datetime.fromisoformat(value).timestamp()
+
+
+def _profile_rows(works, target):
+    """Accept the original and older helper receipts, keeping the first matching card."""
+    platform, author = target["platform"], str(target.get("authorId") or "")
+    seen, rows = set(), []
+    for work in works:
+        key = work.get("noteKey") or work.get("id")
+        source = work.get("platform")
+        if (source and PLATFORM_ALIASES.get(source, source) != platform) or work.get("isRepost"):
+            continue
+        owner = str(work.get("authorId") or "")
+        if author and owner and owner != author:
+            if platform not in ("youtube", "tiktok"):
+                continue
+            if owner.startswith("@") == author.startswith("@") and not (
+                    owner.startswith("@") and owner.casefold() == author.casefold()):
+                continue
+        if key and key not in seen:
+            seen.add(key)
+            rows.append(work)
+    return rows
+
+
+def _profile_selection(rows, platform, sort, limit):
+    info = {"sort": sort, "requested": limit, "sampleSize": len(rows), "scope": "loaded_page"}
+    ranked, unresolved, notices = rows, [], []
+    if sort == "latest":
+        days, ranked = {}, []
+        for work in rows:
+            day, _ = work_publication_date(work)
+            if not day:
+                unresolved.append(work)
+                continue
+            days.setdefault(day, []).append(work)
+        if unresolved:
+            notices.append(f"{len(unresolved)} 条发布时间无法确认，未计入最近发布。")
+        for day in sorted(days, reverse=True):
+            group = days[day]
+            times = [_publication_instant(w, day) for w in group]
+            if len(group) > 1:
+                if None not in times:
+                    group = [w for _, w in sorted(zip(times, group), key=lambda pair: pair[0], reverse=True)]
+                    times.sort(reverse=True)
+                take = limit - len(ranked)
+                if take > 0 and (None in times or len(set(times[:take+1])) < len(times[:take+1])):
+                    info["sameDayOrderUncertain"] = True
+                    if take < len(group) and (None in times or times[take-1] == times[take]):
+                        info["cutoffDay"] = day
+            ranked.extend(group)
+        if info.get("sameDayOrderUncertain"):
+            notices.append("同一天无法区分先后的作品保留页面顺序。")
+        if any(e.get("precision") == "relative" for w in ranked[:limit] for e in w.get("publicationEvidence") or []):
+            notices.append("部分发布日期来自页面相对时间，只能按日比较。")
+            info["relativeDates"] = True
+    elif sort == "top":
+        metric = "likes"
+        if (platform in ("bilibili", "youtube") and all(_numeric_metric(work_metric(w, "likes")) < 0 for w in rows)
+                and any(_numeric_metric(work_metric(w, "views")) >= 0 for w in rows)):
+            metric = "views"
+        info["metric"] = metric
+        ranked = []
+        for work in rows:
+            (ranked if _numeric_metric(work_metric(work, metric)) >= 0 else unresolved).append(work)
+        ranked = sort_works_by_engagement(ranked, primary=metric)
+        if unresolved:
+            notices.append(f"{len(unresolved)} 条缺少比较指标，未参与排序。")
+        if any(metric_precision(work_metric(w, metric)) != "exact" for w in ranked):
+            notices.append("按可见量级比较，约数或下限不能证明精确名次。")
+    selected = ranked[:limit]
+    info.update(returned=len(selected), unresolved=len(unresolved),
+                noteKeys=[w.get("noteKey") or w["id"] for w in selected])
+    if len(selected) < limit:
+        notices.append(f"本次样本中可选 {len(selected)} 条，共请求 {limit} 条。")
+    if notices:
+        info["notice"] = " ".join(notices)
+    if sort == "latest" and unresolved:
+        # Candidates are deliberately separate. A pinned card with no date is not a recent work.
+        info["undatedCandidates"] = [compact_work_entry(w) for w in unresolved[:min(limit, 10)]]
+        if len(selected) < limit:
+            info["hint"] = "先说明已确认的数量。可用原 runDir 作为 profileRunDir 按 page 展示主页前几条，明确标注页面顺序。不要把日期不明的作品算作最近发布。"
+    return info, selected
+
+
+def _profile_view(works, target, sort, limit, *, incomplete=False):
+    rows = _profile_rows(works, target)
+    info, selected = _profile_selection(rows, target["platform"], sort, limit)
+    if len(rows) < len(works):
+        info["discardedCount"] = len(works) - len(rows)
+        info["notice"] = (info.get("notice", "") + " 已排除重复或与原主页不符的作品。").strip()
+    partial = incomplete or len(rows) < len(works) or info["unresolved"] or info.get("cutoffDay") or len(selected) < limit
+    return {"status": "partial" if partial else "complete", "profileTarget": target,
+            "selection": info, "selectedWorks": [compact_work_entry(w) for w in selected]}
+
+
+def _reuse_profile(run, options, runtime_dir, workspace_only):
+    folder, _, _, manifest, works = _load_work_run(run, workspace_only, runtime_dir)
+    target = manifest.get("profileTarget")
+    if (manifest.get("action") not in ("current_page", "author_overview") or not manifest.get("ok")
+            or not isinstance(target, dict) or not target.get("authorId")
+            or not target.get("platform") or manifest.get("platform") != target["platform"]):
+        raise BridgeError("PROFILE_RUN_REQUIRED", "请选择本次对话中已读取的博主主页记录。")
+    previous = manifest.get("selection") or {}
+    sort = options.get("sort") or previous.get("sort") or "latest"
+    limit = options.get("limit", previous.get("requested", 5))
+    _validate_profile_options(sort, limit)
+    result = _profile_view(works, target, sort, limit, incomplete=manifest.get("profileIncomplete", False))
+    for key in ("warning", "pending", "discardedCount"):
+        if key in manifest:
+            result[key] = manifest[key]
+    return {"ok": True, "action": "author_overview", "platform": target["platform"], "pageType": "profile",
+            "runId": manifest["runId"], "runDir": str(folder), "observedAt": manifest.get("createdAt"),
+            "sampleScope": "saved_sample", "platformRequests": 0, "workCount": len(works), **result}
+
+
+def _validate_profile_options(sort, limit):
+    if sort not in PROFILE_SORTS or type(limit) is not int or not 1 <= limit <= PROFILE_LIMIT:
+        raise BridgeError("INVALID_INPUT", "请选择最近发布、页面顺序或高互动，数量为 1 到 50。")
+
+
+def build_compact_result(action, slug, reply, out_dir=None, should_persist=True, runtime_dir=None, profile_options=None):
     ok = bool(reply.get("ok"))
     data = reply.get("data") if isinstance(reply.get("data"), dict) else {}
     summary = {
@@ -2092,6 +2456,10 @@ def build_compact_result(action, slug, reply, out_dir=None, should_persist=True,
         "action": action,
         "status": reply.get("status") or ("complete" if ok else "failed"),
     }
+    if action == "library_save_topic" and ok:
+        summary.update({k: data[k] for k in ("briefId", "title", "saved", "created") if k in data})
+    if action == "library_read" and ok and type(data.get("totalCount")) is int:
+        summary["totalCount"] = data["totalCount"]
     for field in ("code", "error", "taskId", "runId", "hint", "retryAt", "riskPersistence", "browserActivity", "candidates"):
         if field in reply:
             if field == "candidates" and isinstance(reply[field], list):
@@ -2111,6 +2479,35 @@ def build_compact_result(action, slug, reply, out_dir=None, should_persist=True,
     for field in ("failures", "costEstimate", "asrSummary", "previousAsrSummaries"):
         if field in data:
             summary[field] = data[field]
+    target = _profile_target(data) if ok and action in ("current_page", "author_overview") else None
+    selected = None
+    if profile_options and not target and ok:
+        summary.update(status="partial", warning="尚未确认主页身份，不能可靠选择作品。请核对博主链接。")
+        profile_options = None
+    if target:
+        summary["profileTarget"] = target
+        works = data.get("works") or []
+        rows = _profile_rows(works, target)
+        if len(rows) != len(works):
+            summary["discardedCount"] = (data.get("discardedCount") or 0) + len(works) - len(rows)
+            data = {**data, "works": rows, "stats": None, "discardedCount": summary["discardedCount"]}
+            summary["status"] = "partial"
+            summary.setdefault("warning", "已排除重复或与原主页不符的作品。")
+        if action == "author_overview":
+            _attach_profile_followers(rows, data.get("profile"))
+        if summary["status"] != "complete" or data.get("pending") or data.get("discardedCount"):
+            summary["profileIncomplete"] = True
+        if profile_options or (action == "author_overview" and rows):
+            # Some clients cache the old URL-only schema for an entire conversation.
+            # Give those clients an explicit recent selection alongside the old popularity preview.
+            options = profile_options or {"sort": "latest", "limit": 5}
+            view = _profile_view(rows, target, options["sort"], options["limit"],
+                                 incomplete=summary.get("profileIncomplete", False))
+            selected = view.pop("selectedWorks")
+            if not profile_options:
+                view["selection"]["status"] = view.pop("status")
+                view["selection"].setdefault("hint", "最近发布看 selectedWorks，topWorks 仅是热门预览。主页前几条按原记录的页面顺序读取。")
+            summary.update(view)
     if should_persist:
         summary.setdefault("runId", secrets.token_hex(16))
         try:
@@ -2137,18 +2534,40 @@ def build_compact_result(action, slug, reply, out_dir=None, should_persist=True,
     if data.get("profile"):
         summary["profile"] = data["profile"]
     if data.get("stats"):
-        summary["stats"] = data["stats"]
+        summary["sampleStats" if profile_options else "stats"] = data["stats"]
     if isinstance(data.get("works"), list):
         works_list = data["works"]
         summary["workCount"] = len(works_list)
         if any(is_xhs_work(w) for w in works_list):
             summary["sourceGuidance"] = ("小红书原帖用 sourceMarkdown，保留全部参数。无有效原帖时用 fallbackMarkdown 或 sourceSearchUrl，严禁用编号拼裸链。"
                 "仅同一会话刚取得有效来源时可用 noteKey 补采。遇 XHS_SOURCE_REQUIRED 请读已开页或提供完整分享链接，遇验证或失败请勿重试。")
-        summary["topWorks"] = compact_works_preview(works_list, limit=10)
-        if action in ("search_sample", "current_page", "author_overview") and works_list:
-            # topWorks is already the likes view; only add works it does not show.
-            summary["topWorksBasis"] = "visible_likes_magnitude"
-            summary["topByCommentsOrRecent"] = build_dual_work_views(works_list, likes_limit=10)["topByCommentsOrRecent"]
+        is_latest_sort = data.get("sort") == "latest"
+        is_views_only_platform = (
+            data.get("platform") in ("youtube", "bilibili")
+            and works_list
+            and all(_numeric_metric(work_metric(w, "likes")) < 0 for w in works_list)
+            and any(_numeric_metric(work_metric(w, "views")) >= 0 for w in works_list)
+        )
+        primary_metric = "views" if is_views_only_platform else "likes"
+        if selected is not None:
+            summary["selectedWorks"] = selected
+        if not profile_options:
+            summary["topWorks"] = compact_works_preview(
+                works_list, limit=10, preserve_order=is_latest_sort, primary=primary_metric)
+        if not profile_options and action in ("search_sample", "current_page", "author_overview") and works_list:
+            if is_latest_sort:
+                summary["topWorksBasis"] = "latest_chronological"
+                summary["topByCommentsOrRecent"] = [compact_work_entry(w) for w in works_list[10:15]]
+            else:
+                summary["topWorksBasis"] = "visible_views_magnitude" if is_views_only_platform else "visible_likes_magnitude"
+                summary["topByCommentsOrRecent"] = build_dual_work_views(works_list, likes_limit=10)["topByCommentsOrRecent"]
+        outlier_hits = [
+            w for w in works_list
+            if isinstance(w.get("outlier"), dict) and isinstance(w["outlier"].get("ratio"), (int, float)) and w["outlier"]["ratio"] >= 2.0
+        ]
+        if outlier_hits and not profile_options:
+            outlier_hits.sort(key=lambda w: float(w["outlier"]["ratio"]), reverse=True)
+            summary["topOutliers"] = [compact_work_entry(w) for w in outlier_hits[:5]]
         gaps = detect_work_gaps(works_list)
         if gaps:
             summary["gapCount"] = len(gaps)
@@ -2180,8 +2599,20 @@ def build_compact_result(action, slug, reply, out_dir=None, should_persist=True,
 
 
 def execute_command(action, payload=None, out_dir=None, slug="", runtime_dir=None, timeout_seconds=240.0,
-                    cancel_event=None, on_progress=None):
+                    cancel_event=None, on_progress=None, workspace_only=False):
     payload = payload or {}
+    profile_options = None
+    if action == "author_overview":
+        payload = dict(payload)
+        options = {key: payload.pop(key) for key in ("sort", "limit") if key in payload}
+        if "profileRunDir" in payload:
+            run = payload.pop("profileRunDir")
+            if not str(run or "").strip() or payload or out_dir:
+                raise BridgeError("INVALID_INPUT", "重看已保存的主页只需指定原目录和排序、数量。刷新时请单独指定博主。")
+            return _reuse_profile(run, options, runtime_dir, workspace_only)
+        if options or not any(k in payload for k in ("url", "tabId", "authorId")):
+            profile_options = {"sort": options.get("sort", "latest"), "limit": options.get("limit", 5)}
+            _validate_profile_options(**profile_options)
     if action in ("work_enrich", "task_resume"):
         validate_charge_options(payload, resume=action == "task_resume")
     capability = None
@@ -2202,21 +2633,42 @@ def execute_command(action, payload=None, out_dir=None, slug="", runtime_dir=Non
                             required_capability=capability, cancel_event=cancel_event, on_progress=on_progress)
     except BridgeError as exc:
         reply = {"ok": False, "code": exc.code, "error": exc.message, **exc.extra}
+    if action == "status" and payload.get("connectionOnly") is True:
+        # Older extensions may return full tab details. Never include those or
+        # scan other AI clients' settings when a skill only checks the bridge.
+        ok = bool(reply.get("ok"))
+        result = {"ok": ok, "action": action, "status": reply.get("status") or ("complete" if ok else "failed")}
+        if ok:
+            data = reply.get("data") or {}
+            result["data"] = {key: data[key] for key in ("helperVersion", "extensionVersion") if key in data}
+        else:
+            result.update({key: reply[key] for key in ("code", "error") if key in reply})
+        return result
     if action in ("work_enrich", "task_resume") and reply.get("code") in (
         "REQUEST_TIMEOUT", "BRIDGE_DISCONNECTED", "BRIDGE_RESPONSE_FAILED", "BRIDGE_EMPTY_RESPONSE", "INVALID_RESPONSE", "CANCEL_NOT_DELIVERED",
     ):
         reply = {**reply, "status": "unknown", "hint": "先用原任务 ID 查询状态。没有任务 ID 时可用 hongyan task status latest，并核对作品与账单。请勿直接重发转录。"}
-    should_persist = action not in ("status", "task_status") and reply.get("code") != "CANCELLED"
-    return build_compact_result(action, slug or action, reply, out_dir=out_dir, should_persist=should_persist, runtime_dir=runtime_dir)
+    should_persist = (action not in ("status", "task_status") or (action == "task_status" and bool(out_dir))) and reply.get("code") != "CANCELLED"
+    return build_compact_result(action, slug or action, reply, out_dir=out_dir, should_persist=should_persist,
+                                runtime_dir=runtime_dir, profile_options=profile_options)
 
 
-def doctor_diagnostics(runtime_dir=None):
-    diag = helper_diagnostics()
+def doctor_diagnostics(runtime_dir=None, client=None):
+    diag = helper_diagnostics(clients=[client]) if client else helper_diagnostics()
     paths = endpoint_paths(runtime_dir)
     manifests = [str(p) for p in _native_manifest_paths() if _safe_is_file(p)]
-    status_res = execute_command("status", {"selftest": False}, runtime_dir=runtime_dir, timeout_seconds=8.0)
+    status_res = execute_command("status", {"selftest": False, "connectionOnly": True}, runtime_dir=runtime_dir, timeout_seconds=8.0)
     bridge_running = bool(status_res.get("ok"))
-    next_step = "已就绪，可直接运行采集命令。"
+    clients = [row for row in diag.get("mcp", []) if row["client"] in CLIENT_NAMES]
+    configured = [row for row in clients if row["state"] == "configured"]
+    verified = [row for row in configured if row.get("lastSuccessAt")]
+    next_step = ("最近 24 小时有 MCP 调用成功。换项目后可在新对话通过 hongyan_status 复核。" if verified else
+                 "已写入用户级配置。请在客户端启用并信任红研，必要时重新加载，在新对话只通过 MCP 调用 hongyan_status。" if configured else
+                 "浏览器已连接，但没有检测到可用的全局 MCP 配置。请在红研设置中获取对应客户端的修复指引。")
+    if client and clients and clients[0]["state"] == "disabled":
+        next_step = "该客户端已禁用红研，请在客户端确认是否启用。配置未改动。"
+    elif client and clients and clients[0]["state"] in ("conflict", "unreadable"):
+        next_step = "请核对客户端的同名连接器或配置文件。已保留原设置，不要覆盖个人配置。"
     if status_res.get("code") == "BRIDGE_PERMISSION_DENIED":
         next_step = status_res.get("error") or next_step
     elif not bridge_running:
@@ -2228,7 +2680,10 @@ def doctor_diagnostics(runtime_dir=None):
                      "然后重新运行 hongyan doctor。收费确认前先完成这一步。")
     return {
         "ok": True,
-        "status": ("ready" if not running or running == diag["version"] else "needs_reconnect") if bridge_running else "needs_browser",
+        "status": ("needs_browser" if not bridge_running else
+                   "needs_reconnect" if running and running != diag["version"] else
+                   "needs_client" if not configured else "ready" if verified else "needs_verification"),
+        "mcpVerifiedClients": [row["client"] for row in verified],
         "platformRequests": 0,
         "helper": diag,
         "nativeManifests": manifests,
@@ -2241,48 +2696,54 @@ def doctor_diagnostics(runtime_dir=None):
 
 
 def build_parser():
-    parser = argparse.ArgumentParser(prog="hongyan", description="红研小红书/抖音/哔哩哔哩 AI Agent 数据获取命令行")
+    parser = argparse.ArgumentParser(prog="hongyan", description="红研五端（小红书/抖音/哔哩哔哩/YouTube/TikTok）AI Agent 数据获取命令行")
     parser.add_argument("--runtime-dir", help="覆盖本地桥接运行目录（调试用）")
     parser.add_argument("--json", action="store_true", help="输出标准 JSON（默认即输出 JSON）")
     sub = parser.add_subparsers(dest="command", required=True)
 
     p_status = sub.add_parser("status", help="检查浏览器扩展连接、专业版状态、本地 Whisper 与当前平台标签页")
-    sub.add_parser("doctor", help="一站式诊断三端技能、MCP 注册、PATH 与浏览器扩展连接状态（零平台请求）")
+    doctor = sub.add_parser("doctor", help="诊断用户级 MCP 配置、近期调用和浏览器连接（零平台请求）")
+    doctor.add_argument("--client", choices=CLIENT_NAMES, help="仅核验指定客户端的全局配置及近期调用")
     p_preflight = sub.add_parser("preflight", help="采集前核对调研目标所需证据和红研能力，零平台请求")
     p_preflight.add_argument("--goal", required=True, choices=RESEARCH_GOALS)
-    p_preflight.add_argument("--platform", help="xhs、douyin 或 bilibili")
+    p_preflight.add_argument("--platform", help="xhs、douyin、bilibili、youtube 或 tiktok")
     p_status.add_argument("--selftest", action="store_true", help="包含自检标记")
+    p_status.add_argument("--connection-only", action="store_true", help="仅检查连接与版本，不列出标签页、账号或 AI 客户端设置")
 
-    p_current = sub.add_parser("current", help="读取当前已打开的小红书、抖音或哔哩哔哩页面已加载的内容")
+    p_current = sub.add_parser("current", help="读取当前已打开的平台页面（详情页自动提取 0 成本公开/双语字幕与本地缓存稿）")
     p_current.add_argument("--tab", type=int, help="指定浏览器标签页 ID")
     p_current.add_argument("--out", help="自定义落盘目录")
     p_current.add_argument("--images", action="store_true", help="保存当前选中小红书作品的原图证据")
     p_current.add_argument("--ocr", action="store_true", help="保存图页并用已就绪的本地助手识别文字")
 
-    p_search = sub.add_parser("search", help="小红书/抖音/哔哩哔哩关键词搜索采样（最多 80 篇）")
-    p_search.add_argument("--platform", required=True, help="xhs、douyin 或 bilibili")
+    p_search = sub.add_parser("search", help="五端关键词搜索采样（最多 80 篇，YouTube 自动附带单频道真实 Outlier）")
+    p_search.add_argument("--platform", required=True, help="xhs、douyin、bilibili、youtube 或 tiktok")
     p_search.add_argument("--query", required=True, help="搜索关键词")
     p_search.add_argument("--mode", choices=("topics", "accounts"), default="topics", help="保留旧版选题或对标模式，实际范围见采集回执")
-    p_search.add_argument("--sort", choices=("auto", "general", "top", "dual"), default=DEFAULT_SEARCH_SORT, help="指定榜单，默认仅采综合池")
+    p_search.add_argument("--sort", choices=("auto", "general", "latest", "top", "dual"), default=DEFAULT_SEARCH_SORT, help="指定榜单（general=综合, latest=最新, top=最热, dual=双池）")
+    p_search.add_argument("--time-range", choices=SEARCH_TIME_RANGES, default="all", help="发布时间范围（all/day/week/month/half_year；招聘、找线索与突发热点推荐配 --sort latest）")
     p_search.add_argument("--limit", type=int, default=DEFAULT_SEARCH_LIMIT, help="采样上限（1-80，默认 8）")
     p_search.add_argument("--out", help="自定义落盘目录")
 
-    p_suggest = sub.add_parser("suggest", help="获取小红书/抖音/哔哩哔哩原生搜索下拉长尾联想词")
-    p_suggest.add_argument("--platform", required=True, help="xhs、douyin 或 bilibili")
+    p_suggest = sub.add_parser("suggest", help="获取平台搜索下拉或相关长尾词")
+    p_suggest.add_argument("--platform", required=True, help="xhs、douyin、bilibili、youtube 或 tiktok")
     p_suggest.add_argument("--query", required=True, help="主搜索词")
     p_suggest.add_argument("--az", action="store_true", help="展开 A-Z 后缀长尾词（耗时会相应增加）")
     p_suggest.add_argument("--tab", type=int, help="复用已打开的对应搜索标签页 ID")
     p_suggest.add_argument("--out", help="自定义落盘目录")
 
-    p_author = sub.add_parser("author", help="获取博主主页作品样本与红研确定性统计总览")
-    p_author.add_argument("--url", help="小红书、抖音或哔哩哔哩博主主页链接")
-    p_author.add_argument("--platform", help="xhs、douyin 或 bilibili（与 --author-id 配合）")
-    p_author.add_argument("--author-id", help="博主 ID")
+    p_author = sub.add_parser("author", help="获取博主/频道主页作品样本与红研确定性统计总览")
+    p_author.add_argument("--url", help="小红书、抖音、哔哩哔哩、YouTube 或 TikTok 博主主页链接")
+    p_author.add_argument("--platform", help="限定平台或与 --author-id 配合")
+    p_author.add_argument("--author-id", help="博主或频道 ID（YouTube 支持 UC... 或 @handle）")
     p_author.add_argument("--tab", type=int, help="直读已打开的博主页标签 ID（0 额外请求）")
+    p_author.add_argument("--sort", choices=PROFILE_SORTS, help="最近发布 latest、页面顺序 page、高互动 top")
+    p_author.add_argument("--limit", type=int, help="从本次样本中选取 1–50 条")
+    p_author.add_argument("--profile-run-dir", help="用本次对话原主页回执重新选取，不再访问平台")
     p_author.add_argument("--out", help="自定义落盘目录")
 
-    p_enrich = sub.add_parser("enrich", help="单篇或小批量（<=10篇）补采完整正文、评论与视频逐字稿")
-    p_enrich.add_argument("targets", nargs="+", help="作品链接或 noteKey（如 xhs:... / dy:...）")
+    p_enrich = sub.add_parser("enrich", help="单篇或小批量（<=10篇）补采完整正文、评论与视频逐字稿（YouTube/TikTok 自动取免费公开字幕）")
+    p_enrich.add_argument("targets", nargs="+", help="作品链接或 noteKey（如 xhs:... / dy:... / bili:BV...:p1 / yt:... / tk:...）")
     p_enrich.add_argument("--comments", type=int, default=0, help="评论采样条数（0-100，默认不补读评论）")
     p_enrich.add_argument("--transcript", action="store_true", help="提取视频逐字稿（优先复用本地缓存）")
     p_enrich.add_argument("--asr", choices=("auto", "local", "cloud"), default="auto", help="auto 优先复用已有稿，超过红研设置的 Agent 时长阈值（默认 3 分钟，见 status 的 cloudAsr.agentOfficialAfterMinutes）用官方积分，较短视频沿用插件设置。local 只用本地 Whisper、绝不扣积分；cloud 指定已配置的云端通道。")
@@ -2310,13 +2771,24 @@ def build_parser():
     p_evidence.add_argument("--offset", type=int, default=0)
     p_evidence.add_argument("--limit", type=int, default=10)
 
-    p_lib = sub.add_parser("library", help="读取红研已有对标监控、选题库和历史拆解报告")
-    p_lib.add_argument("kind", choices=("monitor", "topics", "reports"), help="monitor=对标监控, topics=选题库, reports=历史拆解")
+    p_lib = sub.add_parser("library", help="读取红研已有对标监控、选题库、拆解报告、AI 精读库和 YouTube 生词本")
+    p_lib.add_argument("kind", choices=LIBRARY_KINDS, help="monitor=对标监控, topics=选题库, reports=历史拆解, study=精读库, vocab=YouTube生词本")
     p_lib.add_argument("--query", default="", help="按标题或关键词筛选")
     p_lib.add_argument("--limit", type=int, default=30, help="返回上限（1-100）")
     p_lib.add_argument("--cursor", help="从上一页返回的 nextCursor 继续")
-    p_lib.add_argument("--id", help="按 ID 读取一条选题或拆解报告")
+    p_lib.add_argument("--id", help="按 ID 读取一条选题、拆解或精读笔记")
     p_lib.add_argument("--out", help="自定义落盘目录")
+
+    p_save_topic = sub.add_parser("save-topic", help="将提炼的高价值选题与原话依据一键写回红研灵感暂存箱")
+    p_save_topic.add_argument("--title", required=True, help="选题标题（1-120 字）")
+    p_save_topic.add_argument("--problem", default="", help="要解决的用户核心痛点或问题")
+    p_save_topic.add_argument("--audience", default="", help="目标受众人群")
+    p_save_topic.add_argument("--note", default="", help="延伸创作思路与补充备注")
+    p_save_topic.add_argument("--source-url", default="", help="参考来源作品 HTTPS 链接")
+    p_save_topic.add_argument("--source-title", default="", help="参考原作品标题")
+    p_save_topic.add_argument("--author-name", default="", help="参考原作者名称")
+    p_save_topic.add_argument("--quote", default="", help="支撑该选题的真实读者评论或原稿原话")
+    p_save_topic.add_argument("--out", help="自定义落盘目录")
 
     p_task = sub.add_parser("task", help="管理挂起的验证码断点任务")
     task_sub = p_task.add_subparsers(dest="task_action", required=True)
@@ -2328,6 +2800,7 @@ def build_parser():
     p_resume.add_argument("--out", help="自定义落盘目录")
     p_tstatus = task_sub.add_parser("status", help="查询任务状态")
     p_tstatus.add_argument("task_id", help="任务 ID 或 latest（查看当前账号最近一次补采）")
+    p_tstatus.add_argument("--out", help="自定义落盘目录（指定时写入任务状态回执）")
 
     parser.add_argument("--version", action="version", version=HELPER_VERSION)
     sub.add_parser("mcp", help="以标准 MCP stdio 服务器模式运行（适配 WorkBuddy / Claude Code / Codex）")
@@ -2345,9 +2818,10 @@ def main(argv=None):
 
     try:
         if args.command == "status":
-            result = execute_command("status", {"selftest": bool(args.selftest)}, runtime_dir=args.runtime_dir, timeout_seconds=20.0)
+            payload = {"connectionOnly": True} if args.connection_only else {"selftest": bool(args.selftest)}
+            result = execute_command("status", payload, runtime_dir=args.runtime_dir, timeout_seconds=20.0)
         elif args.command == "doctor":
-            result = doctor_diagnostics(runtime_dir=args.runtime_dir)
+            result = doctor_diagnostics(runtime_dir=args.runtime_dir, client=args.client)
         elif args.command == "preflight":
             result = research_preflight(args.goal, args.platform)
         elif args.command == "current":
@@ -2359,9 +2833,12 @@ def main(argv=None):
         elif args.command == "search":
             platform = normalize_platform(args.platform)
             limit = max(1, min(80, int(args.limit)))
+            payload = {"platform": platform, "query": args.query, "mode": args.mode, "limit": limit, "sort": args.sort}
+            if args.time_range and args.time_range != "all":
+                payload["timeRange"] = args.time_range
             result = execute_command(
                 "search_sample",
-                {"platform": platform, "query": args.query, "mode": args.mode, "limit": limit, "sort": args.sort},
+                payload,
                 out_dir=args.out,
                 slug=f"{platform}-{args.query}",
                 runtime_dir=args.runtime_dir,
@@ -2390,8 +2867,9 @@ def main(argv=None):
                 payload["authorId"] = args.author_id
             if args.tab is not None:
                 payload["tabId"] = args.tab
-            if not payload:
-                raise BridgeError("INVALID_INPUT", "请提供 --url、--tab，或 --platform 与 --author-id")
+            for key, value in (("sort", args.sort), ("limit", args.limit), ("profileRunDir", args.profile_run_dir)):
+                if value is not None:
+                    payload[key] = value
             result = execute_command(
                 "author_overview",
                 payload,
@@ -2443,6 +2921,24 @@ def main(argv=None):
                 runtime_dir=args.runtime_dir,
                 timeout_seconds=30.0,
             )
+        elif args.command == "save-topic":
+            result = execute_command(
+                "library_save_topic",
+                {
+                    "title": args.title,
+                    "problem": args.problem,
+                    "audience": args.audience,
+                    "note": args.note,
+                    "sourceUrl": args.source_url,
+                    "sourceTitle": args.source_title,
+                    "authorName": args.author_name,
+                    "quote": args.quote,
+                },
+                out_dir=args.out,
+                slug="save-topic",
+                runtime_dir=args.runtime_dir,
+                timeout_seconds=20.0,
+            )
         elif args.command == "task":
             if args.task_action == "resume":
                 result = execute_command(
@@ -2459,6 +2955,8 @@ def main(argv=None):
                 result = execute_command(
                     "task_status",
                     {"taskId": args.task_id},
+                    out_dir=args.out,
+                    slug=f"task-{args.task_id[:12]}",
                     runtime_dir=args.runtime_dir,
                     timeout_seconds=20.0,
                 )

@@ -2,6 +2,28 @@
 
 All notable changes to `hongyan-mcp` are documented in this file.
 
+## [2026.12.26.13] - 2026-12-27
+
+### English
+
+- Compare recent posts, pinned posts and high-engagement posts on the same profile. Use the original sample for follow-ups across tabs. Missing dates and uncertain rankings are marked.
+- Configure 22 desktop and command-line clients, including DeepSeek Harness and TRAE China, at the user level. Doubao Work uses a manual local STDIO connector. Check the connection from another project. Use extension `26.12.26.2` and restart your MCP client after updating.
+- Research YouTube and TikTok alongside Xiaohongshu, Douyin and Bilibili. Use `latest` and `timeRange` for recent samples. Preserve video IDs, Bilibili parts, TikTok creator paths and YouTube vocabulary timestamps.
+- Read study notes and vocabulary. Save an idea with the new twelfth tool, `hongyan_save_topic`, then use the returned `briefId` to verify it in the local inbox.
+- The matching five-platform extension checks mixed-platform costs together. Review a changed or expired quote again. If the payment status is uncertain, check the original task and billing record before retrying.
+- The PyPI installer now includes the bundled skill and README. Existing command names and module entry points still work.
+- Update the extension and local bridge together, restart your MCP client and grant YouTube and TikTok access in the sidebar on first use. Older extensions keep their existing capabilities.
+
+### 简体中文
+
+- 区分最近发布、主页置顶和高互动作品。切换标签页后可在原样本中继续比较，缺失日期和不确定的排名会单独提示。
+- 支持 DeepSeek Harness、TRAE 中国版等 22 款客户端的用户级配置，豆包工作电脑版可手动添加本机 STDIO 连接器。换个项目也能检查连接。请搭配扩展 `26.12.26.2`，升级后重启 MCP 客户端。
+- 在小红书、抖音和哔哩哔哩之外，新增 YouTube 和 TikTok。可按最新发布和时间范围采样，保留视频编号、B 站分集、TikTok 原作者路径和 YouTube 生词时间点。
+- 支持查阅精读笔记和生词本。新增第 12 个工具 `hongyan_save_topic`，存入本地灵感暂存箱后凭 `briefId` 回查。
+- 配套五平台扩展会合并核对同批转录费用。报价变更或失效后须重新核价，结算不明时先查原任务和账单。
+- 修复通过 PyPI 安装时缺少技能和说明文件的问题。原有命令和模块入口继续可用。
+- 请同步更新扩展和本地助手，再重启 MCP 客户端。首次使用 YouTube 和 TikTok 时需在侧栏授权。旧扩展仍按原有范围提供服务。
+
 ## [2026.12.22.13] - 2026-12-22
 
 ### Added

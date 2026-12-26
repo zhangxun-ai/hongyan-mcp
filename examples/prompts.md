@@ -68,7 +68,13 @@ Cite comment IDs, like counts, and parent comment context verified via hongyan_e
 **中文**
 ```text
 读取我当前已打开的小红书搜索页，用 hongyan_keyword_suggest 提取「AI 效率工具」的原生下拉联想词（先不展开 A-Z，快速拿主词联想）。
-按「入门教程 / 对比选型 / 避坑吐槽 / 变现场景」聚类，挑出竞争度较低、购买意图最强的 5 个长尾选题并给出标题草稿。
+按「入门教程 / 对比选型 / 避坑吐槽 / 变现场景」聚类，选出最多 5 个能明确看出用户需求的长尾词并给出标题草稿。不要从下拉词推断实际销量或竞争强度。
+```
+
+**English**
+```text
+Use hongyan_keyword_suggest on the open Xiaohongshu search page for “AI 效率工具”. Skip A–Z expansion.
+Group the suggestions into beginner guides, comparisons, pitfalls and ways to earn income. Pick up to five phrases with a clear need and draft a headline for each. Do not infer competition or sales from autocomplete.
 ```
 
 ---
@@ -83,6 +89,12 @@ Cite comment IDs, like counts, and parent comment context verified via hongyan_e
 2. 总结它的完播留人节奏，给出一份 60 秒同结构脚本模板。
 ```
 
+**English**
+```text
+Call hongyan_enrich_works on this Douyin video with transcript=true, comments=0 and asrMode="local".
+Use hongyan_evidence with section="transcript" to check each key point and timestamp. Describe the changes of pace, then outline a 60-second script. If the transcript is missing, flag the gap and stop.
+```
+
 ---
 
 ## 6. Reuse Existing Hongyan Monitor & Saved Topics / 零请求盘活已有对标监控与选题库
@@ -91,4 +103,28 @@ Cite comment IDs, like counts, and parent comment context verified via hongyan_e
 ```text
 调用 hongyan_read_library 分别查看我红研插件里已有的 monitor（对标监控达标作品）和 topics（收藏选题），零平台请求。
 帮我按「近 7 天新命中爆款」整理一份本周选题排期表，标出哪些值得立刻补采逐字稿深入拆解。
+```
+
+**English**
+```text
+Read monitor hits and saved topics through hongyan_read_library. Do not make any platform requests.
+Build a weekly topic plan from hits recorded over the last seven days. Flag which works would benefit from a transcript, without requesting transcription.
+```
+
+---
+
+## 7. Turn a YouTube vocabulary example into an idea / 从 YouTube 生词例句提炼选题
+
+**中文**
+```text
+只用红研本地资料库。用 hongyan_read_library(kind="vocab") 找一条有原句和视频时间点的记录，结合已有精读笔记（kind="study"），给我一个英语学习短视频选题。
+先展示原句、译文、视频原址和时间点。没有对应记录就说明缺口，不要编写例句。
+我确认选题后，再用 hongyan_save_topic 保存一次，把来源和时间点写入备注。凭回执的 briefId 回查并告诉我保存结果。
+```
+
+**English**
+```text
+Use only the local Hongyan library. Look up a YouTube vocabulary entry with an original sentence and timestamp via hongyan_read_library(kind="vocab"). Use related study notes (kind="study") to suggest a short English lesson.
+Show the sentence, translation, video link and timestamp. If the entry is missing, report that gap and stop.
+Once I approve the idea, call hongyan_save_topic once. Include the source and timestamp in the note. Look up the returned briefId to verify the save.
 ```

@@ -2,7 +2,7 @@
 
 # 红研 MCP (`hongyan-mcp`)
 
-**零第三方依赖的小红书、抖音 & 哔哩哔哩（B 站）本地 stdio MCP Server —— 基于你的真实桌面浏览器会话，安全接入 Claude Code、Codex、Cursor 与 WorkBuddy。**
+**在 DeepSeek Harness、TRAE 中国版、豆包工作电脑版、WorkBuddy、Codex 等 23 款应用中，调研小红书、抖音、哔哩哔哩、YouTube 和 TikTok 的公开内容。**
 
 [![CI](https://github.com/zhangxun-ai/hongyan-mcp/actions/workflows/ci.yml/badge.svg)](https://github.com/zhangxun-ai/hongyan-mcp/actions/workflows/ci.yml)
 [![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
@@ -16,20 +16,15 @@
 
 ---
 
-## 为什么选择红研 MCP？
+## 用红研做什么
 
-传统小红书 / 抖音 / B 站采集脚本往往要求提取明文 Cookie、折腾 Docker + Playwright 无头浏览器，或者依赖脆弱的私有签名逆向：不仅环境配置复杂、接口隔三差五失效，还极易触发风控验证，且会把大量脏 JSON 直接灌爆 Agent 上下文。
+本地助手用 Python 3.10+ 标准库运行，通过 Native Messaging 连接[红研扩展](https://extensions.zhangxun.org/hongyan/)，复用桌面浏览器登录状态，无需导出 Cookie。
 
-**`hongyan-mcp`** 选择了一条更安全、专为 Coding Agent 与深度调研设计的工程路径：通过 Chrome Native Messaging（`com.hongyan.agent`）与本机私有通道，直接连接你正在使用的桌面浏览器中的 **[红研（Hongyan）浏览器扩展](https://extensions.zhangxun.org/hongyan/)**。
+- 比较同一个选题在五个平台上的开场方式。先看小样本，再给选中的作品补逐字稿或评论。
+- 从 `.hongyan/runs/` 回查原话和时间点。保留 B 站分集 `?p=2`、YouTube 视频编号 `watch?v=` 和 TikTok 原链接中的 `@作者/video/…`。
+- 从精读笔记或 YouTube 生词例句中提炼选题，存进本地灵感暂存箱。用 `hongyan_read_library(kind="topics", id="<briefId>")` 回查。
 
-| 对比维度 | 传统 Cookie / 无头爬虫方案 | **红研 MCP (`hongyan-mcp`)** |
-| --- | --- | --- |
-| **账号与风控边界** | 提取明文 Cookie、无头指纹明显，容易滑块/封号 | 复用真实桌面浏览器登录态；内置平台级单队列串行锁、冷却间隔、遇验证即停与断点续跑 |
-| **本地通信安全** | 常监听本地或局域网 HTTP / WebSocket 端口 | **零公网/局域网端口**：macOS/Linux 使用 `0600` 权限 Unix Domain Socket + 256-bit 随机令牌 |
-| **安装与运行依赖** | 需要 Node / Docker / Playwright 与大量第三方包 | **零第三方依赖**：纯 Python 3.10+ 标准库实现，秒级安装、跨平台运行 |
-| **上下文信噪比** | 原始 JSON/HTML 塞满上下文，Token 消耗极高 | 自动落盘至 `.hongyan/runs/`，整批编译为单文件高信噪比 **`digest.md`** + 顶部 **`gaps`** 信息缺口清单 |
-| **防幻觉与数据口径** | 把约数（`2.2万`）、下限（`10万+`）、未知（`0`）混算 | 严格区分 `exact` / `approximate` / `lowerBound` / `unknown`；前置零请求 **`hongyan_preflight`** 拦截无法核验的目标 |
-| **图文与视频口播** | 多数仅抓标题与简介 | 支持视频逐字稿（本地 Whisper 或预算门禁云转录）、小红书原图证据保存与本机 Apple Vision OCR |
+**升级提示**　新功能需要支持五个平台的红研扩展。更新扩展和本地助手后，请重启 MCP 客户端。首次使用 YouTube 或 TikTok 时，在红研侧栏授予对应网站的访问权限。旧扩展仍按原有范围提供服务。
 
 ---
 
@@ -63,88 +58,133 @@ flowchart LR
    - **Chrome 应用商店**：[前往安装](https://chromewebstore.google.com/detail/pjdbnlfpofkgcglogmdgplamgabooceo)
    - **Microsoft Edge 加载项**：[前往安装](https://microsoftedge.microsoft.com/addons/detail/hongyan-%E2%80%94-content-researc/gbdlhnjghmnfhcmndcpjnhbgnfiojdfn)
    - **GitHub 官方签名离线包**：[zhangxun-ai/Hongyan-extension](https://github.com/zhangxun-ai/Hongyan-extension/releases)
-2. 进入 **「红研设置 → AI Agent 连接」**，开启连接开关并复制页面显示的 **32 位扩展 ID**。
+2. 在红研侧栏进入 **「设置 → 自动化与设备 → AI Agent 连接」**，打开「连接桌面 AI」，使用时保持浏览器打开。
 
 > **开源范围说明**：本仓库（`hongyan-mcp`：MCP Server、CLI、Native Messaging Host、安装脚本与 `SKILL.md`）按 **MIT 协议完全开源免费**。浏览器侧的在线采集、批量补采、逐字稿与 AI Agent 连接执行依赖红研桌面扩展及专业版权限；本地离线工具（`hongyan_preflight`、`hongyan_evidence`、`hongyan doctor`）无需联网即可独立运行。
 
-### 第二步：一键安装本地桥接与注册客户端
+### 第二步：选你用的 AI
 
-```bash
-git clone https://github.com/zhangxun-ai/hongyan-mcp.git
-cd hongyan-mcp
+以下步骤适用于扩展 `26.12.26.2` 和助手 `2026.12.26.13`。如果商店仍提供 26.12.26.1，点「下载助手并复制安装指引」按原流程操作，也可看下方「独立安装与排障」。更新到 26.12.26.2 后才会看到 23 款应用的选择列表。使用电脑上的本地对话，普通网页聊天、手机 App 和云电脑无法连接这台电脑的助手。
 
-# 先预览安装计划（不写入任何文件）
-python3 install.py \
-  --extension-id 你的32位扩展ID \
-  --browser chrome \
-  --clients claude,codex,workbuddy \
-  --with-mcp \
-  --dry-run
+1. 初次连接时，在「先选你用的电脑应用」里选一款。点「下载助手并复制安装提示词」，把安装包留在「下载」文件夹，不用解压。
+2. 按红研提示打开能执行本机命令的 AI，新建对话并粘贴发送。只允许本次安装需要的操作。装好后回红研点「我装好了，重新检测」。
+3. 已显示「已连接本机助手」时，直接在「选择你用的 AI」里选应用。若已有 `hongyan`，先验证，避免重复添加。
 
-# 正式安装 Native Messaging、CLI（~/.local/bin/hongyan）、SKILL.md 与 MCP 配置并自检
-python3 install.py \
-  --extension-id 你的32位扩展ID \
-  --browser chrome \
-  --clients claude,codex,workbuddy \
-  --with-mcp \
-  --selftest
-```
+| 你用的应用 | 在哪里验证 |
+| --- | --- |
+| DeepSeek Harness | 点「新建会话」。找不到工具时到「插件 → 连接器」测试 `hongyan`。默认模型会消耗 DeepSeek 开放平台余额。 |
+| TRAE 中国版 | 点「新建任务」，用内置 Agent。未添加时，若红研显示「在 TRAE 中国版中添加红研」，点开后核对名称再确认。在「设置 → MCP」检查开关。 |
+| 豆包工作电脑版 | 先按下面的步骤添加连接器。点「新工作任务」，选择「本地电脑」。 |
+| WorkBuddy | 点「新建任务」。首次提示信任时，核对名称，只信任本次添加的 `hongyan`。 |
 
-支持在一条命令里同时注册多个浏览器（如 `--browser ego --browser chrome --browser edge`）。
+**豆包工作电脑版**　需要账号支持自定义本地连接器。若还没有 `hongyan`，在「插件 · 技能 → 插件 → + 添加 → 新建自定义连接器」把传输类型改成 **STDIO**。在红研依次点「复制名称」「复制命令」「复制参数 1」「复制参数 2」，每次复制后立即粘贴到豆包对应框。两个参数分别点「+ 添加」，第一个是以 `cli.py` 结尾的完整路径，第二个是 `mcp`。环境变量留空，保存后到「插件 · 技能 → 管理 → 连接器 → 个人」确认开关已打开。
 
 ### 第三步：验证连接
 
+点红研的「复制验证提示词」（豆包为「复制连接验证提示词」），发给刚才选的 AI。看到「已连通」和助手版本号后，在同一对话试一句。发送消息可能消耗所选 AI 的额度。
+
+> 请用红研核对 B 站「影视飓风」（UID 946974），在本次主页样本中比较最近 5 条有发布日期的视频。列出标题、日期和播放量，标明约数和缺失项，给一个选题建议。不要额外搜索、转录、付费或保存选题。
+
+想换博主，可将名字和 UID 换成公开主页链接。只分析一篇作品时，打开详情页，问「请用红研读取当前页，提炼开场和结构，附原帖链接，不要额外搜索」。
+
+<details>
+<summary>独立安装与排障（22 个客户端代码，豆包工作手动添加）</summary>
+
+普通会员用上面的扩展步骤即可。独立安装请保留 Python 3.10+ 环境。使用 PyPI 时运行 `python -m pip install --upgrade hongyan-mcp==2026.12.26.13`，把下面的 `python3 install.py` 换成 `hongyan-install`。从源码安装时，先运行 `git clone https://github.com/zhangxun-ai/hongyan-mcp.git` 和 `cd hongyan-mcp`。
+
+按浏览器选一条命令，换成你用的客户端代码，先预览。以下 ID 用于对应商店版，自加载扩展请核对浏览器中的实际 ID。
+
 ```bash
-hongyan doctor
+# Chrome + DeepSeek Harness
+python3 install.py --extension-id pjdbnlfpofkgcglogmdgplamgabooceo --browser chrome --clients dsh --dry-run
 ```
 
-在浏览器中打开任意一篇小红书笔记或抖音视频，对 Claude Code / Codex / Cursor 说：
+```bash
+# Edge + TRAE 中国版
+python3 install.py --extension-id gbdlhnjghmnfhcmndcpjnhbgnfiojdfn --browser edge --clients trae-cn --dry-run
+```
 
-> 「调用红研读取我当前打开的页面，提炼它的开头钩子与内容结构，并附上原帖链接，不要额外搜索。」
+确认路径和目标应用后，把同一条命令末尾的 `--dry-run` 换成 `--selftest` 运行，重启 AI 并验证。多选时用英文逗号，例如 `--clients claude,codex,workbuddy`。可重复传入 `--browser` 注册多个浏览器。手动添加豆包时，把 `--clients` 和后面的代码一起换成 `--bridge-only`，从结果里的 `mcpConfig → mcpServers → hongyan` 取得命令和两个参数。
+
+| 应用 | `--clients` | 应用 | `--clients` |
+| --- | --- | --- | --- |
+| DeepSeek Harness | `dsh` | WorkBuddy | `workbuddy` |
+| TRAE 中国版 | `trae-cn` | TRAE 国际版 | `trae` |
+| Codex | `codex` | Claude Desktop | `claude-desktop` |
+| Antigravity | `antigravity` | Cursor | `cursor` |
+| Windsurf | `windsurf` | Windsurf Next | `windsurf-next` |
+| Devin / Cascade | `devin` | CodeBuddy IDE | `codebuddy` |
+| Claude Code | `claude` | TRAE CLI | `trae-cli` |
+| CodeBuddy CLI | `codebuddy-cli` | Gemini CLI | `gemini` |
+| Qwen Code | `qwen` | Kimi Code CLI | `kimi` |
+| Qoder CLI | `qoder` | OpenCode | `opencode` |
+| Cline CLI | `cline` | GitHub Copilot CLI | `copilot` |
+
+运行 `hongyan doctor` 检查配置，用 `hongyan status --connection-only` 检查连接和版本。若提示找不到命令，使用安装结果中 `cliBin` 的完整路径。`hongyan_status(connectionOnly=true)` 不列出已打开的标签页或转录设置。
+
+</details>
+
+<details>
+<summary>早期界面截图，仅供参考</summary>
 
 <p align="center">
   <img src="assets/ag-setup.webp" alt="红研 AI Agent 安装指引" width="48%" />
   <img src="assets/ag-connected.webp" alt="红研 AI Agent 已连接状态" width="48%" />
 </p>
+</details>
 
 ---
 
-## 全部 11 个 MCP 工具
+## 12 个 MCP 工具
 
-全部工具均通过严格 JSON Schema 校验，兼容 MCP `2024-11-05` 至 `2025-11-25`（现代客户端自动返回 `structuredContent` 与 `outputSchema`），并完整标注标准 MCP `annotations`。
+| 工具名 | 用途 |
+| --- | --- |
+| `hongyan_preflight` | 搜索前确认能否拿到所需数据，如商品逐日销量。 |
+| `hongyan_status` | 传 `connectionOnly=true` 只检查连接和版本。完整状态还包含专业版权限、费用设置和已打开的标签页。 |
+| `hongyan_read_current_page` | 读取当前页、可用的免费字幕和缓存稿。小红书图文可选保存原图和本机 OCR。 |
+| `hongyan_search_sample` | 默认采样 8 篇，最多 80 篇。追新可用 `sort="latest"` 和 `timeRange="week"`。双池 `dual` 仅支持小红书和抖音。 |
+| `hongyan_keyword_suggest` | 读取平台提供的下拉词或相关搜索词。 |
+| `hongyan_author_overview` | 在公开主页样本中选取 1–50 条作品，可按发布时间、主页顺序或可见互动量排序。按 `selectedWorks` 回答，核对 `selection` 的样本范围。用 `profileRunDir` 在原样本中重选。 |
+| `hongyan_enrich_works` | 每批最多补采 10 篇，可分别指定逐字稿和评论。 |
+| `hongyan_evidence` | 按日期、粉丝数、图页、口播时间戳或评论父链回查已保存的证据。 |
+| `hongyan_read_library` | 查看对标监控 `monitor`、选题 `topics`、拆解报告 `reports`、精读笔记 `study` 或 YouTube 生词本 `vocab`。 |
+| `hongyan_save_topic` | 将选题存入本地灵感暂存箱。凭返回的 `briefId` 回查。 |
+| `hongyan_resume_task` | 完成平台验证或确认有效报价后，按原任务编号续跑。 |
+| `hongyan_task_status` | 重试前查看任务进度、已保存的作品、失败原因和计费状态。 |
 
-| 工具名 | 执行范围 | 只读 | 核心用途 |
-| --- | --- | :---: | --- |
-| `hongyan_preflight` | 离线（0 请求） | ✅ | 复杂调研前置能力预检；遇到无法核验的目标（如商品逐日销量榜）直接返回 `unsupported`，杜绝 AI 编造数据 |
-| `hongyan_status` | 本机 IPC | ✅ | 检查扩展连接、专业版状态、本地 Whisper / 云转录自动放行上限，以及当前已打开的小红书/抖音/B 站标签页 |
-| `hongyan_read_current_page` | 当前标签页 | ✅ | 直读已打开的小红书/抖音/B 站列表、主页或详情页数据并落盘（可选保存原图与本机 OCR，保留 B 站分集 `?p=2`） |
-| `hongyan_search_sample` | 后台标签页 | ✅ | 关键词小样本/双池采样（默认综合池 8 篇，最高 80 篇），保留指标精确度口径 |
-| `hongyan_keyword_suggest` | 可见搜索页 | ✅ | 读取小红书/抖音/B 站搜索框原生下拉长尾联想词（可选 A–Z 展开） |
-| `hongyan_author_overview` | 博主主页 | ✅ | 读取博主公开主页作品样本与红研确定性统计（点赞中位数、有效分母、10 万赞数与发布时间） |
-| `hongyan_enrich_works` | 单批 ≤10 篇 | ❌* | 补采完整正文、评论（0–100 条）、视频逐字稿（本地 Whisper 或预算门禁云转录），自动编译 `digest.md` + `gaps` |
-| `hongyan_evidence` | 离线（0 请求） | ✅ | 按日期区间、粉丝阈值（精确值或保守上界 `allowApproximateBounds`）、来源一致性、`rankBy`、图页、毫秒口播与评论父链精确回查本地落盘 |
-| `hongyan_read_library` | 扩展本地库 | ✅ | 零平台请求读取红研已有对标监控命中（`monitor`）、收藏选题（`topics`）和历史拆解报告（`reports`） |
-| `hongyan_resume_task` | 断点任务 | ❌* | 冷静期结束完成验证，或确认云转录报价（`asrQuoteId`）后，按 `taskId` 从断点续跑 |
-| `hongyan_task_status` | 扩展本地库 | ✅ | 查询补采任务进度、已保存作品、逐项失败原因及计费状态，避免重复提交收费任务 |
+仅 `hongyan_preflight`、`hongyan_status`、`hongyan_evidence` 和 `hongyan_task_status` 标为 `readOnlyHint: true`。其余工具可能在本地保存回执。只有 `hongyan_save_topic` 会向扩展的灵感暂存箱写入选题。所有工具都不会在平台发帖、点赞或评论。
 
-*\* `hongyan_enrich_works` 与 `hongyan_resume_task` 标注 `readOnlyHint: false` 仅因涉及落盘产物写入或经用户确认后的云转录计费，绝不会对小红书/抖音/B 站账号执行发帖、评论、点赞等写操作。*
+### 比较同一位博主的作品
+
+打开主页，先问「这个博主最近发布了哪 5 条作品？」（`sort="latest"`、`limit=5`）。再问「刚才的样本里，互动最高的 3 条是什么？」第二次将上次的 `runDir` 传给 `profileRunDir`，就能在本地重新排序，无需再次访问平台。
+
+`latest` 只计算能核实发布日期的作品，`page` 按主页显示顺序保留置顶，`top` 按可见互动指标比较。结果仅覆盖已读取的样本，缺少日期或排名不确定时可在 `selection` 查看原因。
+
+### 逐字稿与费用
+
+优先使用已有字幕和缓存稿。YouTube 不支持本地转录，云端获取原稿和语音转录都可能消耗积分。只允许本地转录时传 `asrMode="local"`。五平台版扩展会汇总同批费用，按你设置的自动放行额度判断是否需要确认。
+
+任务等待确认时，先查看 `costEstimate`。用户同意后，用原 `taskId` 续跑，传入 `confirmCloudAsr=true`，并将 `costEstimate.quoteId` 传给 `asrQuoteId`。报价过期或有变动时，先去掉确认参数续跑，获取新报价。结算不明时先核对原任务和账单，避免重复提交。
 
 ---
 
 ## 实战提示词库
 
-查看 [examples/prompts.md](examples/prompts.md) 获取 6 组中英双语、复制即用的实战 Prompt：
+查看 [examples/prompts.md](examples/prompts.md) 可获取 7 组中英双语示例。
+
 - 单篇爆款深度拆解（图文 OCR + 视频毫秒口播引用）
 - 近期低粉高赞对标博主筛选（严格粉丝口径与保守约数上界）
 - 评论区痛点与付费意向挖掘（可追溯评论父链）
 - 搜索框原生下拉长尾需求地图
+- 提取抖音逐字稿并定位金句
 - 盘活红研已有对标监控、选题库与历史报告
+- 从 YouTube 生词本找到原句，保存带时间点的选题
 
 ---
 
 ## Glama MCP 目录与在线检验
 
-可在 [Glama MCP 目录页](https://glama.ai/mcp/servers/zhangxun-ai/hongyan-mcp) 查看全部 11 个工具的 Schema、安全注解与质量评分，或通过 [Glama MCP Inspector](https://glama.ai/mcp/inspector) 在线测试离线工具（如 `hongyan_preflight`）。
+可在 [Glama MCP 目录页](https://glama.ai/mcp/servers/zhangxun-ai/hongyan-mcp) 查看已收录工具的 Schema、安全注解与质量评分，或通过 [Glama MCP Inspector](https://glama.ai/mcp/inspector) 在线测试离线工具（如 `hongyan_preflight`）。
 
 ---
 
@@ -153,6 +193,9 @@ hongyan doctor
 ```bash
 # 运行零依赖完整单元测试与集成测试
 python3 -m unittest discover -s tests -v
+
+# 在临时隔离环境检查已构建的 wheel
+python3 tests/check_wheel.py dist/hongyan_mcp-2026.12.26.13-py3-none-any.whl
 ```
 
 ---

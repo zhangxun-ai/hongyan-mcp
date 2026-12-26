@@ -8,6 +8,7 @@ endpoint on Windows). Zero third-party dependencies.
 import argparse
 import base64
 import binascii
+from datetime import date
 import hashlib
 import hmac
 import json
@@ -24,8 +25,8 @@ import time
 
 HOST_NAME = "com.hongyan.agent"
 PROTOCOL_VERSION = 1
-HELPER_VERSION = "2026.12.22.13"
-HELPER_CAPABILITIES = ("asrQuoteId", "xhsSessionShare", "selfUpdate", "asyncCancel", "orderedCancel")
+HELPER_VERSION = "2026.12.26.13"
+HELPER_CAPABILITIES = ("asrQuoteId", "xhsSessionShare", "selfUpdate", "asyncCancel", "orderedCancel", "clientDiagnostics")
 MANAGED_UPDATE_FILES = ("host.py", "cli.py", "mcp_server.py", "SKILL.md", "README.md")
 MAX_UPDATE_FILE_BYTES = 512 * 1024
 MAX_UPDATE_TOTAL_BYTES = 2 * 1024 * 1024
@@ -196,51 +197,49 @@ def _safe_is_symlink(path):
         return False
 
 
-def skill_targets(home, clients):
-    """Keep existing Codex discovery paths without creating a second copy."""
+CLIENT_LABELS = {
+    "workbuddy": "WorkBuddy", "dsh": "DeepSeek Harness", "codex": "Codex", "claude": "Claude Code",
+    "claude-desktop": "Claude Desktop", "antigravity": "Antigravity", "cursor": "Cursor",
+    "windsurf": "Windsurf", "windsurf-next": "Windsurf Next", "devin": "Devin / Cascade",
+    "trae": "TRAE", "trae-cn": "TRAE CN", "trae-cli": "TRAE CLI",
+    "codebuddy": "CodeBuddy IDE",
+    "codebuddy-cli": "CodeBuddy CLI", "qwen": "Qwen Code", "gemini": "Gemini CLI",
+    "kimi": "Kimi Code CLI", "qoder": "Qoder CLI", "opencode": "OpenCode",
+    "cline": "Cline CLI", "copilot": "GitHub Copilot CLI",
+}
+CLIENT_NAMES = tuple(CLIENT_LABELS)
+_SKILL_DIRS = {"workbuddy": ".workbuddy", "codebuddy": ".codebuddy",
+               "claude": ".claude", "antigravity": ".gemini/config"}
+
+
+def _user_override(env, key, fallback):
+    raw = env.get(key, "")
+    return Path(raw) if raw and Path(raw).is_absolute() else fallback
+
+
+def skill_targets(home, clients, env=None):
+    env = os.environ if env is None else env
     targets = []
     for client in clients:
         if client == "codex":
-            paths = [home / folder / "skills/hongyan/SKILL.md" for folder in (".agents", ".codex")]
-            targets.extend((client, p) for p in ([p for p in paths if _safe_exists(p) or _safe_is_symlink(p)] or paths[:1]))
-        elif client == "antigravity":
-            targets.append((client, home / ".gemini/config/skills/hongyan/SKILL.md"))
-        elif client in ("cursor", "windsurf", "trae", "claude-desktop"):
-            continue
-        else:
-            targets.append((client, home / ("." + client) / "skills/hongyan/SKILL.md"))
-            if client == "workbuddy" and _safe_exists(home / ".codebuddy"):
-                targets.append(("codebuddy", home / ".codebuddy/skills/hongyan/SKILL.md"))
+            roots = (home / ".agents", _user_override(env, "CODEX_HOME", home / ".codex"))
+            paths = [root / "skills/hongyan/SKILL.md" for root in roots]
+            paths = [p for p in paths if _safe_exists(p) or _safe_is_symlink(p)] or paths[:1]
+            targets.extend((client, p) for p in dict.fromkeys(paths))
+        elif client in _SKILL_DIRS:
+            root = home / _SKILL_DIRS[client]
+            if client == "claude":
+                root = _user_override(env, "CLAUDE_CONFIG_DIR", root)
+            targets.append((client, root / "skills/hongyan/SKILL.md"))
     return targets
 
 
-def _mcp_server_entry_state(client, path):
-    try:
-        if not path.exists():
-            return "missing"
-        raw = path.read_text(encoding="utf-8")
-        if client == "codex":
-            try:
-                import tomllib
-                parsed = tomllib.loads(raw)
-                servers = parsed.get("mcp_servers")
-                if isinstance(servers, dict) and "hongyan" in servers:
-                    entry = servers["hongyan"]
-                    return "configured" if isinstance(entry, dict) and entry.get("command") else "invalid"
-                return "not_registered"
-            except ImportError:
-                match = re.search(r"(?ms)^\s*\[mcp_servers\.hongyan\]\s*(?:#.*)?\n(.*?)(?=^\s*\[|\Z)", raw)
-                if not match:
-                    return "not_registered"
-                return "configured" if re.search(r"(?m)^\s*command\s*=", match.group(1)) else "invalid"
-        parsed = json.loads(raw)
-        servers = parsed.get("mcpServers") if isinstance(parsed, dict) else None
-        if not isinstance(servers, dict) or "hongyan" not in servers:
-            return "not_registered"
-        entry = servers["hongyan"]
-        return "configured" if isinstance(entry, dict) and entry.get("command") else "invalid"
-    except Exception:
-        return "unreadable"
+def mcp_format(client):
+    if client == "dsh":
+        return "cordis"
+    if client in ("codex", "trae-cli"):
+        return "toml"
+    return client if client in ("opencode", "copilot") else "json"
 
 
 def _platform_app_config_dir(home, system=None, env=None, use_env=True):
@@ -249,37 +248,387 @@ def _platform_app_config_dir(home, system=None, env=None, use_env=True):
     if system == "darwin":
         return home / "Library/Application Support"
     if system == "win32":
-        raw = env.get("APPDATA") or ""
-        return Path(raw) if raw.strip() else (home / "AppData/Roaming")
-    raw = env.get("XDG_CONFIG_HOME") or ""
-    return Path(raw) if raw.strip() else (home / ".config")
+        return _user_override(env, "APPDATA", home / "AppData/Roaming")
+    return _user_override(env, "XDG_CONFIG_HOME", home / ".config")
 
 
-def _mcp_diagnostics(home, clients, use_env=True):
-    rows = []
-    app_dir = _platform_app_config_dir(home, use_env=use_env)
-    mapping = {
-        "codex": home / ".codex/config.toml",
-        "claude": home / ".claude.json",
-        "workbuddy": home / ".workbuddy/mcp.json",
+def client_mcp_targets(home, client, system=None, env=None):
+    """User scope only. Do not derive any path from the agent's working directory."""
+    home = Path(home)
+    system = system or sys.platform
+    env = os.environ if env is None else env
+    app = _platform_app_config_dir(home, system, env)
+    xdg = _user_override(env, "XDG_CONFIG_HOME", home / ".config")
+    if client == "workbuddy":
+        legacy = home / ".workbuddy/.mcp.json"
+        return [home / ".workbuddy/mcp.json"] + ([legacy] if _safe_exists(legacy) else [])
+    if client == "dsh":
+        root = _user_override(env, "DSH_HOME", home / ".dsh")
+        return [root / "profiles/desktop/cordis.patch.yml"]
+    if client == "codebuddy-cli":
+        # Only the first existing file is read by the CLI. Do not shadow its settings.
+        choices = [home / p for p in (".codebuddy/.mcp.json", ".codebuddy/mcp.json", ".codebuddy.json")]
+        return [next((p for p in choices if _safe_exists(p) or _safe_is_symlink(p)), choices[0])]
+    if client == "opencode":
+        root = xdg / "opencode"
+        choices = [root / name for name in ("opencode.jsonc", "opencode.json", "config.json")]
+        return [next((p for p in choices if _safe_exists(p) or _safe_is_symlink(p)), choices[1])]
+    if client in ("trae", "trae-cn"):
+        # The desktop client resolves mcp.json beside the default profile's
+        # User/settings.json, even when an old User/settings/mcp.json exists.
+        return [app / ("Trae CN" if client == "trae-cn" else "Trae") / "User/mcp.json"]
+    paths = {
+        "trae-cli": home / ".trae/traecli.toml",
+        "codex": _user_override(env, "CODEX_HOME", home / ".codex") / "config.toml",
+        "claude": _user_override(env, "CLAUDE_CONFIG_DIR", home) / ".claude.json",
+        "claude-desktop": app / "Claude/claude_desktop_config.json",
+        "codebuddy": home / ".codebuddy/mcp.json",
         "antigravity": home / ".gemini/config/mcp_config.json",
         "cursor": home / ".cursor/mcp.json",
         "windsurf": home / ".codeium/windsurf/mcp_config.json",
-        "trae": app_dir / "Trae/User/mcp.json",
-        "claude-desktop": app_dir / "Claude/claude_desktop_config.json",
+        "windsurf-next": home / ".codeium/windsurf-next/mcp_config.json",
+        "devin": (app if system == "win32" else xdg) / "devin/mcp_config.json",
+        "qwen": home / ".qwen/settings.json", "gemini": home / ".gemini/settings.json",
+        "kimi": home / ".kimi/mcp.json", "qoder": home / ".qoder/settings.json",
+        "cline": _user_override(env, "CLINE_MCP_SETTINGS_PATH", home / ".cline/data/settings/cline_mcp_settings.json"),
+        "copilot": _user_override(env, "COPILOT_HOME", home / ".copilot") / "mcp-config.json",
     }
+    return [paths[client]]
+
+
+def detected_clients(home, system=None, env=None):
+    """Require evidence for each product, especially those sharing a parent folder."""
+    home = Path(home)
+    env = os.environ if env is None else env
+    probes = {
+        "workbuddy": [home / ".workbuddy"],
+        "claude": [_user_override(env, "CLAUDE_CONFIG_DIR", home / ".claude")],
+        "antigravity": [home / ".gemini/antigravity", home / ".gemini/antigravity-ide",
+                        home / ".gemini/antigravity-cli",
+                        home / ".gemini/config/skills/hongyan/SKILL.md"],
+        "codebuddy-cli": [home / ".codebuddy/.mcp.json", home / ".codebuddy.json"],
+        "gemini": [home / ".gemini/settings.json"],
+        "trae-cli": [home / ".trae/cli"],
+        "cline": [home / ".cline/data"],
+    }
+    found = []
+    for client in CLIENT_NAMES:
+        primary = client_mcp_targets(home, client, system, env)[0]
+        candidates = probes.get(client, [primary.parent])
+        if client == "codebuddy-cli" and primary == home / ".codebuddy/mcp.json":
+            # The IDE alone can create this shared file. A previous CLI call
+            # distinguishes a second client without creating a shadow config.
+            candidates.append(default_runtime_dir(system, home, env) / "mcp-codebuddy-cli.json")
+        if client in ("trae", "trae-cn"):
+            candidates = [primary.parent.parent]
+        if any(_safe_exists(p) for p in candidates) or (client != "codebuddy-cli" and _safe_exists(primary)):
+            found.append(client)
+    return found
+
+
+def unique_keys(pairs):
+    obj = dict(pairs)
+    if len(obj) != len(pairs):
+        raise ValueError("配置含重复键，已保留原文件。请先在客户端确认。")
+    return obj
+
+
+def mcp_client_conflict(client, entry):
+    """A copied client marker would attribute an anonymous SDK's success to another app."""
+    if not client or not isinstance(entry, dict):
+        return False
+    env = entry.get("environment" if client == "opencode" else "env")
+    return isinstance(env, dict) and "HONGYAN_MCP_CLIENT" in env and env["HONGYAN_MCP_CLIENT"] != client
+
+
+MCP_TOML_SECTION = re.compile(r"(?ms)^[ \t]*\[mcp_servers\.hongyan\][ \t]*(?:#[^\n]*)?\r?\n(.*?)(?=^[ \t]*\[|\Z)")
+
+
+def mcp_toml_servers(raw):
+    """Use the same TOML and client-marker checks for installation and diagnostics."""
+    try:
+        import tomllib
+    except ImportError:
+        # Python 3.9/3.10: only simple, JSON-compatible values are supported.
+        # Never ignore an env section or append over an unfamiliar definition.
+        blocks = MCP_TOML_SECTION.findall(raw)
+        if not blocks and not re.search(r"(?m)^[^#\n]*mcp_servers[^\n]*hongyan\b", raw):
+            return {}
+        env = re.findall(r"(?ms)^[ \t]*\[mcp_servers\.hongyan\.env\][ \t]*(?:#[^\n]*)?\r?\n(.*?)(?=^[ \t]*\[|\Z)", raw)
+        if len(blocks) != 1 or len(env) > 1:
+            raise ValueError("无法安全识别同名 hongyan 连接器，已保留原配置。")
+        entry = {}
+        for index, block in enumerate(blocks + env):
+            for line in block.splitlines():
+                if not line.strip() or line.lstrip().startswith("#"):
+                    continue
+                key, sep, value = line.partition("=")
+                key = key.strip()
+                dest = entry
+                if index or key.startswith("env."):
+                    dest = entry.setdefault("env", {})
+                    if not index:
+                        key = key[4:]
+                if not sep or not isinstance(dest, dict) or key in dest:
+                    raise ValueError("TOML 中的 hongyan 配置格式无效，已保留。")
+                dest[key] = json.loads(value)
+        return {"hongyan": entry}
+    return tomllib.loads(raw).get("mcp_servers", {})
+
+
+DSH_SERVER = "@deepseek-ai/dsh-mcp-manager/server"
+DSH_ROW = "mcp-server-hongyan"
+_DSH_NAME = re.compile(r"""(?im)(?:\bserverName["']?\s*:\s*["']?hongyan\b|(?:^|[\s{,])["']?hongyan["']?\s*:|\bmcp-server-hongyan\b)""")
+
+
+def dsh_mcp_entry(path, raw):
+    """Read our single desktop insert only. Other Cordis layers and JS expressions are opaque."""
+    # DSH also loads a higher-priority, shared home patch. Never add a second
+    # server or override a user's disable there, even if the desktop file is empty.
+    shared = path.parents[2] / "cordis.patch.yml"
+    if shared.is_symlink() or (shared.exists() and (
+            not shared.is_file() or shared.stat().st_size > 16 * 1024 * 1024 or
+            _DSH_NAME.search(shared.read_text(encoding="utf-8-sig")))):
+        return "conflict", None
+    if not _DSH_NAME.search(raw):
+        return "not_registered", None
+    # Only accept the dedicated managed row (including DSH's own block reformat).
+    # An id patch, another serverName, or different layout is a manual configuration.
+    row = re.search(r"(?m)^- insert:\s*\n    - id: mcp-server-hongyan[ \t]*\r?\n"
+                    r"((?:^      [^\n]*\n?)+)", raw)
+    if not row or _DSH_NAME.search(raw[:row.start()] + raw[row.end():]):
+        return "conflict", None
+    lines = [line.strip() for line in row[1].splitlines()]
+    if "disabled: true" in lines:
+        return "disabled", None
+    if len(lines) < 2 or not lines[0].startswith("name: ") or lines[0][6:].strip("'\"") != DSH_SERVER:
+        return "conflict", None
+    if len(lines) == 2 and lines[1].startswith("config: {"):
+        entry = json.loads(lines[1][8:], object_pairs_hook=unique_keys)
+    elif lines[1] == "config:":
+        entry = {}
+        for line in lines[2:]:
+            if line.startswith("- ") and isinstance(entry.get("args"), list):
+                entry["args"].append(_dsh_scalar(line[2:]))
+            elif line == "env:" and "env" not in entry:
+                entry["env"] = {}
+            elif line == "HONGYAN_MCP_CLIENT: dsh" and entry.get("env") == {}:
+                entry["env"]["HONGYAN_MCP_CLIENT"] = "dsh"
+            else:
+                key, sep, value = line.partition(":")
+                if not sep or key in entry or key not in ("serverName", "transport", "command", "args"):
+                    return "conflict", None
+                entry[key] = [] if key == "args" and not value else _dsh_scalar(value.strip())
+    else:
+        return "conflict", None
+    if not isinstance(entry, dict) or entry.get("serverName") != "hongyan" or entry.get("transport") != "stdio":
+        return "conflict", None
+    return "", entry
+
+
+def _dsh_scalar(value):
+    if value.startswith('"'):
+        return json.loads(value)
+    if value.startswith("'") and value.endswith("'"):
+        return value[1:-1].replace("''", "'")
+    return value
+
+
+def _read_mcp_entry(client, path):
+    if not path.exists():
+        if client == "dsh" and dsh_mcp_entry(path, "")[0] == "conflict":
+            return "conflict", None
+        return "missing", None
+    if path.is_symlink() or not path.is_file() or path.stat().st_size > 16 * 1024 * 1024:
+        return "unreadable", None
+    raw = path.read_text(encoding="utf-8-sig")
+    if client == "dsh":
+        return dsh_mcp_entry(path, raw)
+    if mcp_format(client) == "toml":
+        servers = mcp_toml_servers(raw)
+    else:
+        obj = json.loads(raw, object_pairs_hook=unique_keys)
+        if not isinstance(obj, dict):
+            return "invalid", None
+        servers = obj.get("mcp" if client == "opencode" else "mcpServers", {})
+    if not isinstance(servers, dict):
+        return "invalid", None
+    return ("", servers["hongyan"]) if "hongyan" in servers else ("not_registered", None)
+
+
+def _inspect_mcp(client, path, runtime):
+    """Inspect only. Never launch an executable read from a possibly edited config."""
+    try:
+        state, entry = _read_mcp_entry(client, path)
+        if state:
+            return state, ""
+        if not isinstance(entry, dict):
+            return "invalid", ""
+        if entry.get("disabled") is True or entry.get("enabled") is False:
+            return "disabled", ""
+        if "url" in entry or "serverUrl" in entry or mcp_client_conflict(client, entry):
+            return "conflict", ""
+        if client == "copilot" and entry.get("tools") != ["*"]:
+            return "conflict", ""
+        command, args = entry.get("command"), entry.get("args")
+        if client == "opencode":
+            if entry.get("type") != "local" or "args" in entry or not isinstance(command, list) or not command:
+                return "conflict", ""
+            command, args = command[0], command[1:]
+        elif entry.get("type", "stdio") != "stdio":
+            return "conflict", ""
+        if not isinstance(command, str) or not command or not isinstance(args, list):
+            return "invalid", ""
+        if client in ("trae", "trae-cn") and re.search(r"\s", command):
+            return "invalid", ""
+        script = runtime / "cli.py"
+        if args != [str(script), "mcp"] or not re.fullmatch(r"python(?:[0-9.]+)?(?:\.exe)?", Path(command).name, re.I):
+            return "conflict", ""
+        if not (Path(command).is_absolute() and _safe_is_file(Path(command)) and os.access(command, os.X_OK)
+                and _safe_is_file(script) and _safe_is_file(runtime / "mcp_server.py")):
+            return "invalid", ""
+        digest = hashlib.sha256(json.dumps(entry, sort_keys=True).encode()).hexdigest()
+        return "configured", digest
+    except (OSError, ValueError, TypeError, RecursionError):
+        return "unreadable", ""
+
+
+def _mcp_server_entry_state(client, path):
+    return _inspect_mcp(client, path, default_runtime_dir())[0]
+
+
+_CLIENT_ALIASES = {
+    "dshmcpclient": "dsh", "deepseekharness": "dsh",
+    "codexcli": "codex", "codexmcpclient": "codex", "codexdesktop": "codex",
+    "claudecode": "claude", "claudeai": "claude-desktop", "claudedesktop": "claude-desktop",
+    "geminicli": "gemini", "qwen-code": "qwen", "qodercli": "qoder",
+    "kimicli": "kimi", "kimi-code-cli": "kimi", "githubcopilotcli": "copilot",
+    "antigravityide": "antigravity", "antigravitycli": "antigravity",
+}
+_CLIENT_ALIASES = {re.sub("[^a-z0-9]", "", key): value for key, value in
+                   {**{name: name for name in CLIENT_NAMES}, **_CLIENT_ALIASES}.items()}
+
+
+def mcp_client_id(client_info):
+    # Some hosts identify themselves as a generic SDK. The managed entry can
+    # supply the source in that case. This is a UX hint, never an authorization.
+    marker = os.environ.get("HONGYAN_MCP_CLIENT", "")
+    name = client_info.get("name") if isinstance(client_info, dict) else None
+    if not isinstance(name, str) or not name.strip():
+        return ""
+    identified = _CLIENT_ALIASES.get(re.sub("[^a-z0-9]", "", name[:96].lower()), "")
+    if marker in CLIENT_LABELS:
+        # WorkBuddy can use the embedded CodeBuddy client. A distinct, known
+        # product with a copied configuration must not attest the original one.
+        if identified and identified != marker and not (marker == "workbuddy" and identified.startswith("codebuddy")):
+            return ""
+        return marker
+    return identified
+
+
+def mcp_config_fingerprint(client, runtime_dir=None):
+    if client not in CLIENT_LABELS:
+        return ""
+    runtime = Path(runtime_dir) if runtime_dir else default_runtime_dir()
+    primary = client_mcp_targets(Path.home(), client)[0]
+    return _inspect_mcp(client, primary, runtime)[1]
+
+
+def record_mcp_success(client, fingerprint, runtime_dir=None, *, profile_read=False):
+    if not isinstance(fingerprint, str) or not re.fullmatch(r"[0-9a-f]{64}", fingerprint):
+        return
+    current = mcp_config_fingerprint(client, runtime_dir)
+    if not current:
+        return
+    runtime = Path(runtime_dir) if runtime_dir else default_runtime_dir()
+    # A long-lived MCP session can still call the bridge after a repair. Never
+    # let it replace the receipt of a client launched with the new config.
+    same_config = fingerprint == current
+    path = runtime / ("mcp-" + client + (".json" if same_config else "-session.json"))
+    try:
+        receipt = {"ts": int(time.time() * 1000), "version": HELPER_VERSION, "fingerprint": fingerprint}
+        if same_config:
+            previous = _read_mcp_receipt(path)
+            if profile_read or (previous.get("fingerprint") == current and previous.get("profileRead") is True):
+                receipt["profileRead"] = True
+        _atomic_write_bytes(path, json.dumps(receipt).encode())
+    except OSError:
+        pass  # An optional local receipt must not turn a successful call into an error.
+
+
+def _read_mcp_receipt(path):
+    try:
+        if path.is_symlink() or not path.is_file() or path.stat().st_size > 512:
+            return {}
+        entry = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=unique_keys)
+        if not isinstance(entry, dict):
+            return {}
+        # The MCP writer and browser host may have started on different builds.
+        version = parse_helper_version(entry.get("version"))
+        current = parse_helper_version(HELPER_VERSION)
+        if not version or not current or version > current:
+            return {}
+        date(*version[:3])
+        ts, fingerprint = entry.get("ts"), entry.get("fingerprint")
+        if (type(ts) is int and 0 < ts <= int(time.time() * 1000) and
+                isinstance(fingerprint, str) and re.fullmatch(r"[0-9a-f]{64}", fingerprint)):
+            return entry
+    except (OSError, ValueError, RecursionError):
+        pass
+    return {}
+
+
+def _mcp_activity(client, runtime, fingerprint):
+    if client not in CLIENT_LABELS or not fingerprint:
+        return {}
+    cutoff = int(time.time() * 1000) - 86400000
+    entry = _read_mcp_receipt(runtime / ("mcp-" + client + ".json"))
+    if entry.get("fingerprint") == fingerprint and entry["ts"] > cutoff:
+        activity = {"lastSuccessAt": entry["ts"]}
+        if entry.get("profileRead") is True:
+            activity["profileRead"] = True
+        return activity
+    session = _read_mcp_receipt(runtime / ("mcp-" + client + "-session.json"))
+    latest = max((item["ts"] for item in (entry, session)
+                  if item and item["fingerprint"] != fingerprint and item["ts"] > cutoff), default=None)
+    return {"lastSessionAt": latest} if latest else {}
+
+
+def _recent_mcp_success(client, runtime, fingerprint):
+    return _mcp_activity(client, runtime, fingerprint).get("lastSuccessAt")
+
+
+def _mcp_diagnostics(home, clients, use_env=True):
+    env = os.environ if use_env else {}
+    runtime = default_runtime_dir(home=home, env=env)
+    rows = []
     for client in clients:
-        if client not in mapping:
+        if client not in CLIENT_LABELS:
             continue
-        path = mapping[client]
-        rows.append({"client": client, "path": str(path), "state": _mcp_server_entry_state(client, path)})
-        if client == "workbuddy" and _safe_exists(home / ".workbuddy/.mcp.json"):
-            legacy_wb = home / ".workbuddy/.mcp.json"
-            rows.append({"client": "workbuddy-legacy", "path": str(legacy_wb), "state": _mcp_server_entry_state("workbuddy", legacy_wb)})
-        if client == "workbuddy" and _safe_exists(home / ".codebuddy"):
-            cb_path = home / ".codebuddy/mcp.json"
-            rows.append({"client": "codebuddy", "path": str(cb_path), "state": _mcp_server_entry_state("workbuddy", cb_path)})
+        paths = client_mcp_targets(home, client, env=env)
+        state, fingerprint = _inspect_mcp(client, paths[0], runtime)
+        row = {"client": client, "label": CLIENT_LABELS[client], "scope": "user",
+               "path": str(paths[0]), "state": state}
+        if state == "configured":
+            row.update(_mcp_activity(client, runtime, fingerprint))
+        if client in ("trae", "trae-cn") and state in ("missing", "not_registered"):
+            # Avoid offering direct import over a disabled or custom legacy entry.
+            old_state, _ = _inspect_mcp(client, paths[0].parent / "settings/mcp.json", runtime)
+            if old_state not in ("missing", "not_registered"):
+                row["state"] = "legacy" if old_state == "configured" else old_state
+        rows.append(row)
+        if client == "workbuddy" and len(paths) > 1:
+            legacy, _ = _inspect_mcp(client, paths[1], runtime)
+            rows.append({"client": "workbuddy-legacy", "path": str(paths[1]), "state": legacy})
+            if state in ("not_registered", "missing") and legacy == "configured":
+                row["state"] = "legacy"
     return rows
+
+
+def client_snapshot():
+    rows = _mcp_diagnostics(Path.home(), detected_clients(Path.home()))
+    return [{k: row[k] for k in ("client", "label", "state", "lastSuccessAt", "lastSessionAt", "profileRead") if k in row}
+            for row in rows if row["client"] in CLIENT_LABELS]
 
 
 def helper_diagnostics(home=None, clients=None):
@@ -287,25 +636,15 @@ def helper_diagnostics(home=None, clients=None):
     use_env = home is None
     resolved_home = Path(home or Path.home())
     if clients is None:
-        detected = ["codex", "claude", "workbuddy"]
-        app_dir = _platform_app_config_dir(resolved_home, use_env=use_env)
-        for name, probes in (
-            ("antigravity", (resolved_home / ".gemini/config", resolved_home / ".gemini/antigravity")),
-            ("cursor", (resolved_home / ".cursor",)),
-            ("windsurf", (resolved_home / ".codeium/windsurf",)),
-            ("trae", (app_dir / "Trae",)),
-            ("claude-desktop", (app_dir / "Claude",)),
-        ):
-            if any(_safe_exists(probe) for probe in probes):
-                detected.append(name)
-        clients = tuple(detected)
+        clients = tuple(dict.fromkeys(["codex", "claude", "workbuddy", *detected_clients(
+            resolved_home, env=None if use_env else {})]))
     package = Path(__file__).resolve().with_name("SKILL.md")
     try:
         expected = hashlib.sha256(package.read_bytes()).hexdigest()
     except OSError:
         expected = None
     rows = []
-    for client, path in skill_targets(resolved_home, clients):
+    for client, path in skill_targets(resolved_home, clients, env=None if use_env else {}):
         row = {"client": client, "path": str(path), "sha256": None, "documentsAsrQuoteId": None}
         try:
             data = path.read_bytes()
@@ -343,15 +682,15 @@ def helper_diagnostics(home=None, clients=None):
 def default_runtime_dir(system=None, home=None, env=None):
     system = system or sys.platform
     home = Path(home or Path.home())
-    env = env or os.environ
+    env = os.environ if env is None else env
     override = env.get("HONGYAN_AGENT_DIR")
     if override:
         return Path(override).expanduser()
     if system == "darwin":
         return home / "Library/Application Support/Hongyan/agent-bridge"
     if system == "win32":
-        return Path(env.get("LOCALAPPDATA", home / "AppData/Local")) / "Hongyan/agent-bridge"
-    return Path(env.get("XDG_DATA_HOME", home / ".local/share")) / "Hongyan/agent-bridge"
+        return _user_override(env, "LOCALAPPDATA", home / "AppData/Local") / "Hongyan/agent-bridge"
+    return _user_override(env, "XDG_DATA_HOME", home / ".local/share") / "Hongyan/agent-bridge"
 
 
 def endpoint_paths(runtime_dir=None, env=None, instance_id=None):
@@ -857,7 +1196,7 @@ class AgentBridgeHost:
             if known_old_shas:
                 user_home = Path(home or Path.home())
                 new_skill_bytes = decoded["SKILL.md"]
-                for _client, skill_path in skill_targets(user_home, ("codex", "claude", "workbuddy", "antigravity")):
+                for _client, skill_path in skill_targets(user_home, CLIENT_NAMES, env=None if home is None else {}):
                     if not _safe_is_file(skill_path) or _safe_is_symlink(skill_path):
                         continue
                     try:
@@ -888,6 +1227,9 @@ class AgentBridgeHost:
             }
             self.send_native({
                 "type": "hello_ack",
+                "mcpClients": client_snapshot(),
+                "mcpCommand": {"command": str(Path(sys.executable).absolute()),
+                               "args": [str(Path(__file__).resolve().with_name("cli.py")), "mcp"]},
                 "helperVersion": HELPER_VERSION,
                 "helperCapabilities": list(HELPER_CAPABILITIES),
                 "protocolVersion": PROTOCOL_VERSION,
@@ -916,6 +1258,7 @@ class AgentBridgeHost:
         if msg_type == "ping":
             self.send_native({
                 "type": "pong",
+                "mcpClients": client_snapshot(),
                 "protocolVersion": PROTOCOL_VERSION,
                 "ts": int(time.time() * 1000),
             })
@@ -969,13 +1312,13 @@ class AgentBridgeHost:
             self.cleanup_ipc()
 
 
-def doctor(runtime_dir=None):
+def doctor(runtime_dir=None, clients=None):
     paths = endpoint_paths(runtime_dir)
     endpoint_file = paths["endpoint"]
     result = {
         "ok": True,
         "host": HOST_NAME,
-        "helper": helper_diagnostics(),
+        "helper": helper_diagnostics(clients=clients),
         "protocolVersion": PROTOCOL_VERSION,
         "python": sys.executable,
         "pythonVersion": sys.version.split()[0],
@@ -1012,13 +1355,14 @@ def doctor(runtime_dir=None):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Hongyan AI Agent Native Messaging Host")
+    parser.add_argument("--bridge-only", action="store_true", help="Skip client inspection in --doctor")
     parser.add_argument("--doctor", action="store_true", help="Inspect host environment and active bridge status")
     parser.add_argument("--runtime-dir", help="Override runtime directory (for isolated QA)")
     args, _unknown = parser.parse_known_args(argv)
     if args.doctor:
         if hasattr(sys.stdout, "reconfigure") and not sys.stdout.isatty():
             sys.stdout.reconfigure(encoding="utf-8")
-        print(json.dumps(doctor(args.runtime_dir), ensure_ascii=False, indent=2))
+        print(json.dumps(doctor(args.runtime_dir, clients=() if args.bridge_only else None), ensure_ascii=False, indent=2))
         return 0
     host = AgentBridgeHost(sys.stdin.buffer, sys.stdout.buffer, runtime_dir=args.runtime_dir)
     host.run()
