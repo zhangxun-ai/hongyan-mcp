@@ -69,12 +69,15 @@ jobs:
 
       - name: Install mcp-publisher
         run: |
-          curl -sSL https://github.com/modelcontextprotocol/registry/releases/latest/download/mcp-publisher_linux_amd64.tar.gz -o mcp-publisher.tar.gz
-          tar -xzf mcp-publisher.tar.gz
-          sudo mv mcp-publisher /usr/local/bin/mcp-publisher
-          mcp-publisher --version
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 3 https://github.com/modelcontextprotocol/registry/releases/download/v1.8.43/mcp-publisher_linux_amd64.tar.gz -o mcp-publisher.tar.gz
+          echo "e648d3fb336d7d80e3a4b3e4cdf34fd3af0aeec7c97f5e3d31ef38ef5f59b4e1  mcp-publisher.tar.gz" | sha256sum -c -
+          tar -xzf mcp-publisher.tar.gz mcp-publisher
+          "$RUNNER_TEMP/mcp-publisher" --version
 
       - name: Authenticate & publish server.json
         run: |
-          mcp-publisher login github-oidc
-          mcp-publisher publish
+          set -euo pipefail
+          "$RUNNER_TEMP/mcp-publisher" login github-oidc
+          "$RUNNER_TEMP/mcp-publisher" publish
