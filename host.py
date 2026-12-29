@@ -25,7 +25,7 @@ import time
 
 HOST_NAME = "com.hongyan.agent"
 PROTOCOL_VERSION = 1
-HELPER_VERSION = "2026.12.27.2"
+HELPER_VERSION = "2026.12.29.10"
 HELPER_CAPABILITIES = ("asrQuoteId", "xhsSessionShare", "selfUpdate", "asyncCancel", "orderedCancel", "clientDiagnostics")
 MANAGED_UPDATE_FILES = ("host.py", "cli.py", "mcp_server.py", "SKILL.md", "README.md")
 MAX_UPDATE_FILE_BYTES = 512 * 1024
@@ -49,6 +49,16 @@ MAX_IN_FRAME = 16 * 1024 * 1024
 MAX_OUT_FRAME = 900 * 1024
 HEARTBEAT_SECONDS = 25.0
 DEFAULT_TIMEOUT_SECONDS = 240.0
+BROWSER_HEAVY_ACTIONS = frozenset({
+    "current_page",
+    "search_sample",
+    "keyword_suggest",
+    "author_overview",
+    "work_enrich",
+    "task_resume",
+})
+MAX_GLOBAL_PENDING = 12
+MAX_BROWSER_PENDING = 6
 
 
 class UpdateError(Exception):
@@ -932,6 +942,12 @@ class AgentBridgeHost:
 
         action = str(req.get("action") or "")
         if action == "bridge_ping":
+            with self.pending_lock:
+                active_total = len(self.pending)
+                active_browser = sum(
+                    1 for _, h in self.pending.values()
+                    if h.get("_action") in BROWSER_HEAVY_ACTIONS
+                )
             return {
                 "ok": True,
                 "helperVersion": HELPER_VERSION,
@@ -939,6 +955,8 @@ class AgentBridgeHost:
                 "protocolVersion": PROTOCOL_VERSION,
                 "pid": os.getpid(),
                 "transport": self.transport,
+                "activeTotalTasks": active_total,
+                "activeBrowserTasks": active_browser,
                 "extension": self.extension_info,
             }
         if action == "bridge_cancel":
@@ -955,7 +973,7 @@ class AgentBridgeHost:
         timeout = max(.05, min(float(req.get("timeoutSeconds") or DEFAULT_TIMEOUT_SECONDS), 600.0))
         payload = req.get("payload") if isinstance(req.get("payload"), dict) else {}
         event = threading.Event()
-        holder = {}
+        holder = {"_action": action}
         with self.dispatch_lock:
             now = time.monotonic()
             if self.cancelled_until.get(request_id, 0) > now:
@@ -970,6 +988,30 @@ class AgentBridgeHost:
             with self.pending_lock:
                 if request_id in self.pending:
                     return {"ok": False, "code": "INVALID_REQUEST", "error": "请求编号重复"}
+                active_total = len(self.pending)
+                active_browser = sum(
+                    1 for _, h in self.pending.values()
+                    if h.get("_action") in BROWSER_HEAVY_ACTIONS
+                )
+                if action in BROWSER_HEAVY_ACTIONS and active_browser >= MAX_BROWSER_PENDING:
+                    return {
+                        "ok": False,
+                        "status": "failed",
+                        "code": "BRIDGE_BUSY",
+                        "error": f"红研当前已有 {active_browser} 个浏览器采集任务在执行或排队，请等当前任务完成后再发起。",
+                        "activeBrowserTasks": active_browser,
+                        "activeTotalTasks": active_total,
+                        "hint": "不同平台可错峰执行；不占浏览器的公众号研究、商业数据或本机资料库查询可继续执行。",
+                    }
+                if action not in ("status", "task_status") and active_total >= MAX_GLOBAL_PENDING:
+                    return {
+                        "ok": False,
+                        "status": "failed",
+                        "code": "BRIDGE_BUSY",
+                        "error": f"红研本机连接全局并发已达上限（{active_total}），请等部分任务完成后重试。",
+                        "activeBrowserTasks": active_browser,
+                        "activeTotalTasks": active_total,
+                    }
                 self.pending[request_id] = (event, holder)
             try:
                 self.send_native({

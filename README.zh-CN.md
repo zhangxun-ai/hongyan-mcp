@@ -2,7 +2,7 @@
 
 # 红研 MCP (`hongyan-mcp`)
 
-**在 DeepSeek Harness、TRAE 中国版、豆包工作电脑版、WorkBuddy、Codex 等 23 款应用中，调研小红书、抖音、哔哩哔哩、YouTube 和 TikTok 的公开内容。**
+**在 DeepSeek Harness、TRAE 中国版、豆包工作电脑版、WorkBuddy、Codex 等 23 款应用中，调研小红书、抖音、哔哩哔哩、YouTube、TikTok、微信公众号和视频号的公开内容（29 个 MCP 工具）。**
 
 [![CI](https://github.com/zhangxun-ai/hongyan-mcp/actions/workflows/ci.yml/badge.svg)](https://github.com/zhangxun-ai/hongyan-mcp/actions/workflows/ci.yml)
 [![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
@@ -30,11 +30,11 @@
 
 本地助手用 Python 3.10+ 标准库运行，通过 Native Messaging 连接[红研扩展](https://extensions.zhangxun.org/hongyan/)，复用桌面浏览器登录状态，无需导出 Cookie。
 
-- 比较同一个选题在五个平台上的开场方式。先看小样本，再给选中的作品补逐字稿或评论。
-- 从 `.hongyan/runs/` 回查原话和时间点。保留 B 站分集 `?p=2`、YouTube 视频编号 `watch?v=` 和 TikTok 原链接中的 `@作者/video/…`。
+- 跨七个平台做爆款拆解与选题调研：支持 0 积分 17 赛道每日小号爆款早报、商业达人报价与投流验真、以及无需打开网页的微信公众号与视频号云端研究。
+- 从 `.hongyan/runs/` 回查原话和时间点。保留 B 站分集 `?p=2`、YouTube 视频编号 `watch?v=`、TikTok 原链接中的 `@作者/video/…`，并对公众号 `10万+` 阅读严格标注 `lowerBound` 下限口径。
 - 从精读笔记或 YouTube 生词例句中提炼选题，存进本地灵感暂存箱。用 `hongyan_read_library(kind="topics", id="<briefId>")` 回查。
 
-**升级提示**　新功能需要支持五个平台的红研扩展。更新扩展和本地助手后，请重启 MCP 客户端。首次使用 YouTube 或 TikTok 时，在红研侧栏授予对应网站的访问权限。旧扩展仍按原有范围提供服务。
+**升级提示**　旧版商店扩展继续兼容核心工具；新增商业选号与微信公众号/视频号工具需要搭配对应新版红研扩展。更新扩展和本地助手后，请重启 MCP 客户端。首次使用 YouTube 或 TikTok 时，在红研侧栏授予对应网站的访问权限。
 
 ---
 
@@ -76,11 +76,11 @@ flowchart LR
 
 如果已通过红研配置过 `hongyan`，先在电脑上的 AI 里说「只检查红研连接，告诉我版本，不读取网页」。已有可用连接时不用重复安装。
 
-- [通用 Skill ZIP](https://github.com/zhangxun-ai/hongyan-mcp/releases/download/v2026.12.27.2/hongyan-skill.zip) 只含 `SKILL.md` 和 MIT 许可。需要文件夹的应用请先解压，再选中包含 `SKILL.md` 的文件夹。也可在独立项目中用 `npx skills add zhangxun-ai/hongyan-mcp --skill hongyan`。从仓库安装时，工具可能把仓库中的其他文件也一起复制。
-- [豆包工作电脑版 Skill 1.1.0](https://github.com/zhangxun-ai/hongyan-mcp/releases/download/v2026.12.27.2/hongyan-doubao-skill.zip) 适合没有自定义连接器入口、可以执行本机脚本的账号。在「插件 · 技能 → + 添加 → 上传技能」导入。在「新工作任务」选「本地电脑」，选择「红研内容调研」。包内含本地查询脚本、图标和技能说明，不发起转录或写入。
+- [通用 Skill ZIP](https://github.com/zhangxun-ai/hongyan-mcp/releases/download/v2026.12.29.10/hongyan-skill.zip) 只含 `SKILL.md` 和 MIT 许可。需要文件夹的应用请先解压，再选中包含 `SKILL.md` 的文件夹。也可在独立项目中用 `npx skills add zhangxun-ai/hongyan-mcp --skill hongyan`。从仓库安装时，工具可能把仓库中的其他文件也一起复制。
+- [豆包工作电脑版 Skill 1.1.0](https://github.com/zhangxun-ai/hongyan-mcp/releases/download/v2026.12.29.10/hongyan-doubao-skill.zip) 适合没有自定义连接器入口、可以执行本机脚本的账号。在「插件 · 技能 → + 添加 → 上传技能」导入。在「新工作任务」选「本地电脑」，选择「红研内容调研」。包内含本地查询脚本、图标和技能说明，不发起转录或写入。
 - [腾讯 SkillHub](https://skillhub.cn/skills/indiv-hongyan/hongyan) 也提供[视频逐字稿](https://skillhub.cn/skills/indiv-hongyan/hongyan-video-transcript)和[飞书选题库](https://skillhub.cn/skills/indiv-hongyan/hongyan-feishu-sync)专用技能。
 
-[两个 ZIP 的 SHA-256](https://github.com/zhangxun-ai/hongyan-mcp/releases/download/v2026.12.27.2/SHA256SUMS.txt) · 上述压缩包不安装扩展和助手。联网调研需红研专业版，使用 AI 和转录可能另外消耗额度。
+[两个 ZIP 的 SHA-256](https://github.com/zhangxun-ai/hongyan-mcp/releases/download/v2026.12.29.10/SHA256SUMS.txt) · 上述压缩包不安装扩展和助手。联网调研需红研专业版，使用 AI 和转录可能另外消耗额度。
 
 ### 第二步：选你用的 AI
 
@@ -110,7 +110,7 @@ flowchart LR
 <details>
 <summary>独立安装与排障（22 个客户端代码，豆包工作手动添加）</summary>
 
-普通会员用上面的扩展步骤即可。独立安装请保留 Python 3.10+ 环境。使用 PyPI 时运行 `python -m pip install --upgrade hongyan-mcp==2026.12.27.2`，把下面的 `python3 install.py` 换成 `hongyan-install`。从源码安装时，先运行 `git clone https://github.com/zhangxun-ai/hongyan-mcp.git` 和 `cd hongyan-mcp`。
+普通会员用上面的扩展步骤即可。独立安装请保留 Python 3.10+ 环境。使用 PyPI 时运行 `python -m pip install --upgrade hongyan-mcp==2026.12.29.10`，把下面的 `python3 install.py` 换成 `hongyan-install`。从源码安装时，先运行 `git clone https://github.com/zhangxun-ai/hongyan-mcp.git` 和 `cd hongyan-mcp`。
 
 按浏览器选一条命令，换成你用的客户端代码，先预览。以下 ID 用于对应商店版，自加载扩展请核对浏览器中的实际 ID。
 
@@ -155,24 +155,53 @@ python3 install.py --extension-id gbdlhnjghmnfhcmndcpjnhbgnfiojdfn --browser edg
 
 ---
 
-## 12 个 MCP 工具
+## 29 个 MCP 工具
+
+### 一、多平台核心调研工具（12 个）
 
 | 工具名 | 用途 |
 | --- | --- |
 | `hongyan_preflight` | 搜索前确认能否拿到所需数据，如商品逐日销量。 |
-| `hongyan_status` | 传 `connectionOnly=true` 只检查连接和版本。完整状态还包含专业版权限、费用设置和已打开的标签页。 |
-| `hongyan_read_current_page` | 读取当前页、可用的免费字幕和缓存稿。小红书图文可选保存原图和本机 OCR。 |
+| `hongyan_status` | 传 `connectionOnly=true` 只检查连接和版本。完整状态还包含专业版权限、费用设置、已打开标签页与在途任务数。 |
+| `hongyan_read_current_page` | 读取当前页（含微信公众号文章页 0 积分提正文）、可用的免费字幕和缓存稿。小红书图文可选保存原图和本机 OCR。 |
 | `hongyan_search_sample` | 默认采样 8 篇，最多 80 篇。追新可用 `sort="latest"` 和 `timeRange="week"`。双池 `dual` 仅支持小红书和抖音。 |
 | `hongyan_keyword_suggest` | 读取平台提供的下拉词或相关搜索词。 |
 | `hongyan_author_overview` | 在公开主页样本中选取 1–50 条作品，可按发布时间、主页顺序或可见互动量排序。按 `selectedWorks` 回答，核对 `selection` 的样本范围。用 `profileRunDir` 在原样本中重选。 |
-| `hongyan_enrich_works` | 每批最多补采 10 篇，可分别指定逐字稿和评论。 |
+| `hongyan_enrich_works` | 每批最多补采 10 篇（含公众号文章 0 积分提 Markdown 全文），可分别指定逐字稿和评论；转录须获用户明确授权。 |
 | `hongyan_evidence` | 按日期、粉丝数、图页、口播时间戳或评论父链回查已保存的证据。 |
-| `hongyan_read_library` | 查看对标监控 `monitor`、选题 `topics`、拆解报告 `reports`、精读笔记 `study` 或 YouTube 生词本 `vocab`。 |
+| `hongyan_read_library` | 查看对标监控 `monitor`、选题 `topics`、拆解报告 `reports`、精读笔记 `study`、YouTube 生词本 `vocab` 或本机公众号研究库 `wechat`。 |
 | `hongyan_save_topic` | 将选题存入本地灵感暂存箱。凭返回的 `briefId` 回查。 |
 | `hongyan_resume_task` | 完成平台验证或确认有效报价后，按原任务编号续跑。 |
 | `hongyan_task_status` | 重试前查看任务进度、已保存的作品、失败原因和计费状态。 |
 
-仅 `hongyan_preflight`、`hongyan_status`、`hongyan_evidence` 和 `hongyan_task_status` 标为 `readOnlyHint: true`。其余工具可能在本地保存回执。只有 `hongyan_save_topic` 会向扩展的灵感暂存箱写入选题。所有工具都不会在平台发帖、点赞或评论。
+### 二、0 积分早报与商业达人选号工具（10 个）
+
+| 工具名 | 用途 |
+| --- | --- |
+| `hongyan_daily_digest` | 0 积分直读 17 赛道每日爆款早报（`hot-board`）与热门选题实测样本（`demand-sample`），支持小号爆款筛选。 |
+| `hongyan_hot_board` | 拉取小红书蒲公英与抖音官方低粉/高完播/高涨粉榜（首次先报价，24h 复看免费）。 |
+| `hongyan_demand_verify` | 验证小红书/抖音关键词官方搜索热度、30 日增速与受众画像（未收录 0 扣费）。 |
+| `hongyan_creator_search` | 三端精准检索 20 位官方报价达人，支持预算/粉丝筛选与小红书同风格平替。 |
+| `hongyan_creator_commercial_notes` | 核查小红书历史商单投流占比、自然流实算单读成本与在投品牌金主名单。 |
+| `hongyan_creator_commercial_card` | 查询单博主官方商业参考报价、MCN 与受众画像（`basic` / `full` 档）。 |
+| `hongyan_creator_commercial_compare` | 2–3 位同平台候选博主商业行情横向对比（自动 0 积分复用 24h 缓存）。 |
+| `hongyan_douyin_fans_interest` | 查看抖音博主粉丝近 3 天全站搜索热词 Top 10 与未覆盖空缺选题。 |
+| `hongyan_douyin_video_stats` | 查看抖音视频星图公开口径播放量与各项互动率。 |
+| `hongyan_save_commercial_creators` | 经用户确认后将 1–10 位达人非破坏式写入已连接的飞书「对标博主」表（先预览再 `confirmWrite=true`）。 |
+
+### 三、微信公众号与视频号研究工具（7 个，云端免开网页）
+
+| 工具名 | 用途 |
+| --- | --- |
+| `hongyan_wechat_mp_articles` | 获取微信公众号历史文章目录（未入库新号传任意公开文章 `url` 0 积分识别账号并拉目录，无需打开网页）。 |
+| `hongyan_wechat_mp_stats` | 批量查 1–50 篇真实阅读/点赞/在看/转发（支持 `account+fromDate+throughDate` 一键补缺、`batchId` 15 分钟锁 4 分优惠与 `10万+` 下限诚实标注）。 |
+| `hongyan_wechat_mp_comments` | 查询公众号单篇文章精选留言、作者回复与楼中楼展开。 |
+| `hongyan_wechat_video_search` | 按关键词检索视频号合规公开候选作品（已去重冗余文案，附 `locateQuery` 微信内搜定位词）。 |
+| `hongyan_wechat_video_detail` | 批量补全 1–10 条视频号真实转发/点赞/收藏/评论数与 64 位 `objectId`（15 分钟缓存、有界并发与自动重试）。 |
+| `hongyan_wechat_video_profile` | 获取微信视频号博主公开主页与作品列表。 |
+| `hongyan_wechat_video_comments` | 获取视频号公开评论、作者回复标记与 `burstSignal` 同秒聚集提示。 |
+
+仅 `hongyan_preflight`、`hongyan_status`、`hongyan_evidence` 和 `hongyan_task_status` 标为 `readOnlyHint: true`。其余工具可能在本地保存回执。仅 `hongyan_save_topic`（本地灵感暂存箱）和 `hongyan_save_commercial_creators`（经确认写入飞书对标表）会写回数据。所有工具均不会在平台发帖、点赞或评论。多客户端并发由 `host.py` 全局背压保护（浏览器 6 / 全局 12，满载返 `BRIDGE_BUSY`），且微信云端与本地库读取与浏览器窗口完全隔离。
 
 ### 比较同一位博主的作品
 
@@ -217,7 +246,7 @@ python3 install.py --extension-id gbdlhnjghmnfhcmndcpjnhbgnfiojdfn --browser edg
 python3 -m unittest discover -s tests -v
 
 # 在临时隔离环境检查已构建的 wheel
-python3 tests/check_wheel.py dist/hongyan_mcp-2026.12.27.2-py3-none-any.whl
+python3 tests/check_wheel.py dist/hongyan_mcp-2026.12.29.10-py3-none-any.whl
 ```
 
 ---

@@ -130,3 +130,37 @@ Use only the local Hongyan library. Look up a YouTube vocabulary entry with an o
 Show the sentence, translation, video link and timestamp. If the entry is missing, report that gap and stop.
 Once I approve the idea, call hongyan_save_topic once. Include the source and timestamp in the note. Look up the returned briefId to verify the save.
 ```
+
+---
+
+## 8. Zero-Credit Daily Small-Account Viral Digest / 0 积分每日小号爆款早报
+
+**中文**
+```text
+0 积分分别调用 hongyan_daily_digest(kind="hot-board", platform="douyin", niche="ai", onlySmallAccount=true) 和 platform="xhs"，对比今天两个平台 5 万粉以下且爆文倍数 ≥ 2× 的高传播选题，总结 3 个最适合个人创作者立刻翻拍的角度（不要发额外搜索或扣费查询）。
+```
+
+**English**
+```text
+Call hongyan_daily_digest(kind="hot-board", platform="douyin", niche="ai", onlySmallAccount=true) and again for platform="xhs" at zero credits. Compare breakout posts from accounts under 50k followers and propose 3 shootable angles without triggering any paid queries.
+```
+
+---
+
+## 9. Cold-Start WeChat Official Account Monthly Audit / 无网页冷启动拆解公众号月度爆文
+
+**中文**
+```text
+用红研帮我拆解这个公众号近一个月的真实选题与爆款规律（无需我在浏览器打开它的文章）：
+1. 先 0 积分查 hongyan_read_library(kind="wechat")；若未入库，用任意一篇公开 mp.weixin.qq.com/s 链接调 hongyan_wechat_mp_articles(url=...) 冷启动拉目录。
+2. 若该周期阅读覆盖率不足 80%，给我报价后用 hongyan_wechat_mp_stats(account=..., fromDate=..., throughDate=...) 一键补缺（注意 10万+ 按下限口径标注，绝不当精确阅读）。
+3. 0 积分调用 hongyan_enrich_works 精读 Top 2 代表作正文，拆解写作骨架并输出 3 个差异化选题大纲。
+```
+
+**English**
+```text
+Audit this WeChat Official Account's monthly breakout posts via Hongyan without opening it in my browser:
+1. Check hongyan_read_library(kind="wechat") at zero credits first; if unindexed, pass any public mp.weixin.qq.com/s article URL to hongyan_wechat_mp_articles(url=...) to cold-start the catalog.
+2. If read-stat coverage is below 80%, quote and run hongyan_wechat_mp_stats(account=..., fromDate=..., throughDate=...) to fill missing stats (report 10万+ strictly as lowerBound, never as exact reads).
+3. Fetch the full Markdown body of the Top 2 articles at zero credits via hongyan_enrich_works, dissect their structure, and propose 3 differentiated outlines.
+```

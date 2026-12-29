@@ -25,10 +25,10 @@ import time
 from urllib.parse import parse_qs, urlencode, urlsplit
 
 try:
-    from host import CLIENT_NAMES, HELPER_VERSION, PROTOCOL_VERSION, default_runtime_dir, endpoint_paths, helper_diagnostics, send_line_json
+    from host import CLIENT_NAMES, HELPER_VERSION, PROTOCOL_VERSION, default_runtime_dir, endpoint_paths, helper_diagnostics, parse_helper_version, send_line_json
 except ImportError:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
-    from host import CLIENT_NAMES, HELPER_VERSION, PROTOCOL_VERSION, default_runtime_dir, endpoint_paths, helper_diagnostics, send_line_json
+    from host import CLIENT_NAMES, HELPER_VERSION, PROTOCOL_VERSION, default_runtime_dir, endpoint_paths, helper_diagnostics, parse_helper_version, send_line_json
 
 DEFAULT_SEARCH_LIMIT = 8
 DEFAULT_SEARCH_SORT = "general"
@@ -123,7 +123,7 @@ PLATFORM_ALIASES = {
     "tk": "tiktok",
     "tiktok": "tiktok",
 }
-LIBRARY_KINDS = ("monitor", "topics", "reports", "study", "vocab")
+LIBRARY_KINDS = ("monitor", "topics", "reports", "study", "vocab", "wechat")
 
 
 def normalize_platform(value):
@@ -584,6 +584,8 @@ def compact_work_entry(item):
             entry[field] = item[field]
     if isinstance(item.get("outlier"), dict):
         entry["outlier"] = item["outlier"]
+    if isinstance(item.get("wechatMeta"), dict):
+        entry["wechatMeta"] = item["wechatMeta"]
     if isinstance(item.get("chapters"), list) and item["chapters"]:
         entry["chapterCount"] = len(item["chapters"])
     if isinstance(duration, (int, float)) and duration > 0:
@@ -784,7 +786,7 @@ def detect_work_gaps(works):
                 gaps.append({"noteKey": key, "kind": "image_evidence_incomplete",
                              "detail": f"《{title}》已保存 {images['saved']}/{images['total'] or '未知'} 页 · {reason}"})
         elif images and images["total"]:
-            is_image_heavy = _needs_image_ocr_hint(item.get("title") or "", body, images["total"])
+            is_image_heavy = is_xhs_work(item) and _needs_image_ocr_hint(item.get("title") or "", body, images["total"])
             ocr_hint = "；核心信息可能在配图中，需提取简历、清单或长图文字时请补调 hongyan_enrich_works 传 ocr=true" if is_image_heavy else ""
             gaps.append({"noteKey": key, "kind": "image_only_note" if len(body) < 20 else "image_pages_unread",
                          "detail": f"《{title}》已知 {images['total']} 张配图均未读，图中内容尚未核对{ocr_hint}"})
@@ -827,8 +829,8 @@ def comment_author_url(platform, comment):
         try:
             u = urlsplit(raw_url)
             if u.scheme == "https" and not u.query and not u.fragment:
-                if plat == "xiaohongshu" and u.netloc == "www.xiaohongshu.com" and re.fullmatch(r"/user/profile/[0-9a-f]{24}", u.path, re.I):
-                    return f"https://www.xiaohongshu.com{u.path.lower()}"
+                if plat == "xiaohongshu" and u.netloc in _XHS_HOSTS and re.fullmatch(r"/user/profile/[0-9a-f]{24}", u.path, re.I):
+                    return f"https://{u.netloc}{u.path.lower()}"
                 if plat == "douyin" and u.netloc == "www.douyin.com" and re.fullmatch(r"/user/[A-Za-z0-9_-]{6,180}", u.path):
                     return f"https://www.douyin.com{u.path}"
                 if plat == "bilibili" and u.netloc == "space.bilibili.com" and re.fullmatch(r"/[1-9]\d{0,15}", u.path):
@@ -843,7 +845,7 @@ def comment_author_url(platform, comment):
     if not author_id:
         return ""
     if plat == "xiaohongshu" and re.fullmatch(r"[0-9a-f]{24}", author_id, re.I):
-        return f"https://www.xiaohongshu.com/user/profile/{author_id.lower()}"
+        return f"{_xhs_origin(comment)}/user/profile/{author_id.lower()}"
     if plat == "douyin" and re.fullmatch(r"MS4wLjABAAAA[A-Za-z0-9_-]{10,160}", author_id):
         return f"https://www.douyin.com/user/{author_id}"
     if plat == "bilibili" and re.fullmatch(r"[1-9]\d{0,15}", author_id):
@@ -1042,12 +1044,19 @@ def render_digest_markdown(action, data, works, gaps, receipt, preview=None):
         lines.append(f"- 作者：{author}{link}")
         stats = f"平台：{item.get('platform', '')} · 发布：{pub}"
         if views_txt:
-            stats += f" · 播 {views_txt}"
+            stats += f" · 阅读 {views_txt}" if item.get("platform") == "wechat" else f" · 播 {views_txt}"
         outlier = item.get("outlier") if isinstance(item.get("outlier"), dict) else None
         if outlier and outlier.get("label"):
             base_m = outlier.get("baselineMedian")
             stats += f" · 单频道爆款倍数 {outlier['label']}" + (f"（频道近况中位 {base_m}）" if base_m else "")
         stats += f" · 赞 {likes} · 藏 {collects} · 评 {comments_cnt}"
+        if item.get("platform") == "wechat":
+            shares_txt = metric_text(work_metric(item, "shares"))
+            if shares_txt:
+                stats += f" · 转 {shares_txt}"
+            wx_sr = (item.get("wechatMeta") or {}).get("shareRate") if isinstance(item.get("wechatMeta"), dict) else None
+            if wx_sr is not None:
+                stats += f" · 转发率 {wx_sr}%"
         lines.append(f"- 标识：`{key}` · {stats}")
         content_start = len(lines)
         chapters = item.get("chapters") if isinstance(item.get("chapters"), list) else []
@@ -1172,12 +1181,23 @@ def render_work_markdown(item):
     if isinstance(followers, dict) and metric_text(followers):
         lines.append(f"- 作者粉丝（观测时）：{metric_text(followers)} · {followers.get('observedAt') or '时间未记录'}")
     metric_parts = []
-    for key, label in (("views", "播放"), ("likes", "点赞"), ("collects", "收藏"), ("comments", "评论"), ("shares", "分享")):
+    views_label = "阅读" if item.get("platform") == "wechat" else "播放"
+    for key, label in (("views", views_label), ("likes", "点赞"), ("collects", "收藏"), ("comments", "评论"), ("shares", "分享")):
         m = metrics.get(key)
         text = metric_text(m)
         if text:
             prec = metric_precision(m)
             metric_parts.append(f"{label} {text} ({prec})")
+    wx_meta = item.get("wechatMeta") if isinstance(item.get("wechatMeta"), dict) else None
+    if wx_meta:
+        if wx_meta.get("shareRate") is not None:
+            metric_parts.append(f"转发率 {wx_meta['shareRate']}%")
+        if wx_meta.get("zaikanNum") is not None:
+            metric_parts.append(f"在看 {wx_meta['zaikanNum']}")
+        if wx_meta.get("commentId"):
+            lines.append(f"- 公众号留言标识：`{wx_meta['commentId']}`")
+        if wx_meta.get("username"):
+            lines.append(f"- 公众号标识：`{wx_meta['username']}`")
     outlier = item.get("outlier") if isinstance(item.get("outlier"), dict) else None
     if outlier and outlier.get("label"):
         base_m = outlier.get("baselineMedian")
@@ -1311,10 +1331,29 @@ def _attach_profile_followers(works, profile):
     return works
 
 
-_XHS_DETAIL_PATH = re.compile(r"/(?:explore|discovery/item|search_result|user/profile/[a-f\d]{24})/([a-f\d]{24})/?", re.I)
-_XHS_HOSTS = ("www.xiaohongshu.com", "xiaohongshu.com")
+_XHS_DETAIL_PATH = re.compile(r"/(?:explore|discovery/item|search_result(?:_ai)?|user/profile/[a-f\d]{24})/([a-f\d]{24})/?", re.I)
+_XHS_HOSTS = ("www.xiaohongshu.com", "xiaohongshu.com", "rednote.com", "www.rednote.com")
 _YOUTUBE_HOSTS = ("www.youtube.com", "m.youtube.com", "youtube.com", "youtu.be")
 _TIKTOK_HOSTS = ("www.tiktok.com", "m.tiktok.com", "tiktok.com")
+_WECHAT_HOSTS = ("mp.weixin.qq.com",)
+
+
+def _wechat_work_id(url):
+    if url.hostname not in _WECHAT_HOSTS:
+        return None
+    m = re.fullmatch(r"/s/([A-Za-z0-9_-]{5,128})/?", url.path)
+    if m:
+        return "short:" + m[1]
+    if not re.fullmatch(r"/s/?", url.path):
+        return None
+    q = parse_qs(url.query, keep_blank_values=True)
+    biz = (q.get("__biz") or [""])[0].strip()
+    mid = (q.get("mid") or [""])[0].strip()
+    idx = (q.get("idx") or ["1"])[0].strip() or "1"
+    sn = (q.get("sn") or [""])[0].strip()
+    if biz and re.fullmatch(r"\d{1,20}", mid) and re.fullmatch(r"[1-9]\d?", idx) and re.fullmatch(r"[a-fA-F0-9]{16,64}", sn):
+        return f"{mid}_{idx}"
+    return None
 
 
 def _youtube_work_id(url):
@@ -1368,6 +1407,15 @@ def _page_url(url):
         return url._replace(netloc="www.youtube.com", query="", fragment="").geturl()
     if url.hostname in _TIKTOK_HOSTS:
         return url._replace(netloc="www.tiktok.com", query="", fragment="").geturl()
+    if url.hostname in _WECHAT_HOSTS:
+        m = re.fullmatch(r"/s/([A-Za-z0-9_-]{5,128})/?", url.path)
+        if m:
+            return f"https://mp.weixin.qq.com/s/{m[1]}"
+        if re.fullmatch(r"/s/?", url.path) and _wechat_work_id(url):
+            allowed = {"__biz", "mid", "idx", "sn", "chksm", "scene"}
+            kept = [part for part in url.query.split("&") if part and part.split("=", 1)[0] in allowed]
+            return "https://mp.weixin.qq.com/s?" + "&".join(kept)
+        return ""
     if url.hostname == "www.douyin.com" and "modal_id" in query:
         work_id = _douyin_work_id(url)
         if not work_id:
@@ -1390,7 +1438,7 @@ def _library_source_fields(value):
             url = urlsplit(str(copy[key]))
             if url.hostname in _XHS_HOSTS and _XHS_DETAIL_PATH.fullmatch(url.path):
                 copy = portable_work({**copy, "platform": "xiaohongshu"})
-            elif url.hostname in (*_XHS_HOSTS, "www.douyin.com", "www.bilibili.com", "space.bilibili.com", *_YOUTUBE_HOSTS, *_TIKTOK_HOSTS):
+            elif url.hostname in (*_XHS_HOSTS, "www.douyin.com", "www.bilibili.com", "space.bilibili.com", *_YOUTUBE_HOSTS, *_TIKTOK_HOSTS, *_WECHAT_HOSTS):
                 copy[key] = _page_url(url)
                 # Rebuild vocabulary deep links from the validated work and second, never from arbitrary query parameters.
                 second = copy.get("timestampSec")
@@ -1684,7 +1732,12 @@ def persist_run(action, slug, data, receipt, out_dir=None, runtime_dir=None):
             files["detailFiles"] = detail_files
 
     raw_path = base / "raw.json"
-    write_text(raw_path, json.dumps({**data, **receipt}, ensure_ascii=False, indent=2) + "\n")
+    raw_receipt = (
+        {k: v for k, v in receipt.items() if k not in ("wechat", "commercial")}
+        if isinstance(receipt, dict) and action in ("wechat_query", "commercial_query")
+        else (receipt if isinstance(receipt, dict) else {})
+    )
+    write_text(raw_path, json.dumps({**data, **raw_receipt}, ensure_ascii=False, indent=2) + "\n")
     files["rawJson"] = str(raw_path)
 
     summary_lines = [f"# 红研数据采集摘要 · {action}", "", *receipt_lines(receipt)]
@@ -1737,16 +1790,123 @@ def persist_run(action, slug, data, receipt, out_dir=None, runtime_dir=None):
                                  f" (`{item.get('noteKey') or item.get('id') or ''}`){links}")
     if suggestions is not None:
         summary_lines.append(f"- 原生联想词数：{len(suggestions)}")
-    if library_items is not None and not works:
+    if action == "wechat_query":
+        wx_kind = data.get("kind") or ""
+        summary_lines.append(f"- 微信生态查询：{wx_kind or 'wechat_query'}")
+        if data.get("creditsCharged") is not None:
+            summary_lines.append(f"- 实扣积分：{data.get('creditsCharged')}")
+        wx_inner = data.get("data") if isinstance(data.get("data"), dict) else {}
+        if isinstance(data.get("results"), list):
+            summary_lines.append(f"- 返回文章指标：{len(data['results'])} 篇")
+        elif isinstance(data.get("articles"), list):
+            summary_lines.append(f"- 返回目录文章：{len(data['articles'])} 篇（共 {data.get('pagesFetched', 1)} 页）")
+        elif isinstance(wx_inner.get("articles"), list):
+            summary_lines.append(f"- 返回目录文章：{len(wx_inner['articles'])} 篇")
+        elif isinstance(wx_inner.get("comments"), list):
+            if wx_kind == "wechat_video_comments":
+                summary_lines.append(f"- 返回视频号评论：{len(wx_inner['comments'])} 条")
+                a_stats = wx_inner.get("authorStats") or {}
+                b_sig = wx_inner.get("burstSignal") or {}
+                if a_stats:
+                    summary_lines.append(
+                        f"- 作者互动：自评 {a_stats.get('authorCommentCount', 0)} 条 · 回复 {a_stats.get('authorReplyCount', 0)} 条 · 点赞 {a_stats.get('authorLikedCount', 0)} 条"
+                    )
+                if b_sig.get("highConcentration"):
+                    summary_lines.append(
+                        f"- 时间聚集提示：{b_sig.get('maxIn5Sec', 0)}/{b_sig.get('nonAuthorTimedCount', 0)} 条非作者评论集中在 5 秒内发布"
+                    )
+            else:
+                summary_lines.append(f"- 返回精选留言：{len(wx_inner['comments'])} 条")
+        elif isinstance(wx_inner.get("replies"), list):
+            summary_lines.append(f"- 返回留言回复：{len(wx_inner['replies'])} 条")
+        elif isinstance(data.get("items"), list):
+            extra_flags = []
+            if data.get("cachedLocalCount"):
+                extra_flags.append(f"缓存复用 {data['cachedLocalCount']} 条")
+            if data.get("autoRecoveredCount"):
+                extra_flags.append(f"自动重试恢复 {data['autoRecoveredCount']} 条")
+            flag_str = f"（{' · '.join(extra_flags)}）" if extra_flags else ""
+            summary_lines.append(f"- 返回视频号详情：{len(data['items'])} 条（按转发降序）{flag_str}")
+            summary_lines.extend(["", "## 视频号详情排行", ""])
+            for idx, v in enumerate(data["items"][:10], 1):
+                if not isinstance(v, dict):
+                    continue
+                loc = f" · 微信搜「{v['locateQuery']}」" if v.get("locateQuery") else ""
+                summary_lines.append(
+                    f"{idx}. {v.get('title') or '视频号作品'} · {v.get('nickname') or ''} · {v.get('publishDate') or ''}"
+                    f" · 转 {v.get('forwardCount') if v.get('forwardCount') is not None else '未知'}"
+                    f" · 赞 {v.get('likeCount') if v.get('likeCount') is not None else '未知'}"
+                    f" · 藏 {v.get('favCount') if v.get('favCount') is not None else '未知'}"
+                    f" · 评 {v.get('commentCount') if v.get('commentCount') is not None else '未知'}"
+                    f" (`{v.get('objectId') or v.get('exportId') or ''}`){loc}"
+                )
+        elif isinstance(wx_inner.get("items"), list):
+            summary_lines.append(f"- 返回视频号候选：{len(wx_inner['items'])} 条（总命中 {wx_inner.get('total', len(wx_inner['items']))}）")
+            ad = wx_inner.get("authorDiversity") or {}
+            if ad.get("singleAuthorDominated"):
+                summary_lines.append(
+                    f"- 单一博主集中提醒：{ad.get('topAuthorCount', 0)}/{ad.get('totalItems', 0)} 条来自「{ad.get('topAuthor', '')}」，建议增加场景修饰词重搜"
+                )
+            summary_lines.extend(["", "## 视频号候选清单", ""])
+            for idx, v in enumerate(wx_inner["items"][:20], 1):
+                if not isinstance(v, dict):
+                    continue
+                loc = f" · 微信搜「{v['locateQuery']}」" if v.get("locateQuery") else ""
+                summary_lines.append(
+                    f"{idx}. {v.get('title') or '视频号作品'} · {v.get('nickname') or ''} · {v.get('publishDate') or ''}"
+                    f" · 时长 {v.get('durationText') or v.get('durationSeconds') or '未知'} (`{v.get('exportId') or ''}`){loc}"
+                )
+        elif isinstance(wx_inner.get("videos"), list):
+            summary_lines.append(f"- 返回视频号作品：{len(wx_inner['videos'])} 条")
+            top_f = wx_inner.get("topByForward") or []
+            if top_f:
+                summary_lines.extend(["", "## 主页高转发代表作", ""])
+                for idx, v in enumerate(top_f[:5], 1):
+                    loc = f" · 微信搜「{v['locateQuery']}」" if v.get("locateQuery") else ""
+                    summary_lines.append(
+                        f"{idx}. {v.get('title') or '视频号作品'} · 转 {v.get('forwardCount') if v.get('forwardCount') is not None else '未知'}"
+                        f" · 评 {v.get('commentCount') if v.get('commentCount') is not None else '未知'} (`{v.get('objectId') or ''}`){loc}"
+                    )
+    if library_items is not None and not works and action not in ("wechat_query", "commercial_query"):
         kind = data.get("kind") or ""
         record_type = data.get("recordType") or ""
         summary_lines.append(f"- 资料库类型：{kind or '未知'} · 记录形式：{record_type or '列表'} · 条目数：{len(library_items)}")
+        if kind == "wechat" and isinstance(data.get("account"), dict):
+            acc = data["account"]
+            scope = data.get("dateScope") or {}
+            sm = data.get("summary") or {}
+            summary_lines.append(f"- 公众号：{acc.get('nickname') or acc.get('username') or ''} (`{acc.get('username') or ''}`)")
+            if scope.get("fromDate") or scope.get("throughDate"):
+                summary_lines.append(f"- 周期：{scope.get('fromDate') or '不限'} 至 {scope.get('throughDate') or '不限'} · 排序：{scope.get('sortBy') or 'latest'}")
+            summary_lines.append(
+                f"- 指标覆盖：已查 {sm.get('statsQueriedCount', 0)}/{sm.get('totalInScope', len(library_items))} 篇"
+                + (f" · 平时阅读 {sm['baselineReads']}" if sm.get("baselineReads") else "")
+                + (f" · 平均转发率 {sm['avgShareRate']}%" if sm.get("avgShareRate") is not None else "")
+            )
         if library_items:
             summary_lines.extend(["", "## 资料库摘要", ""])
             for idx, entry in enumerate(library_items[:30], 1):
                 if not isinstance(entry, dict):
                     continue
-                if record_type == "detail":
+                if kind == "wechat" and record_type == "account_articles":
+                    title = entry.get("title") or "未命名文章"
+                    pub = entry.get("publishDate") or ""
+                    reads = entry.get("readNum")
+                    shares = entry.get("shareNum")
+                    sr = entry.get("shareRate")
+                    metric_str = (
+                        f"阅读 {reads}" + (f" · 转发 {shares}" if shares is not None else "") + (f" · 转发率 {sr}%" if sr is not None else "")
+                        if entry.get("statsReady") and reads is not None
+                        else ("阅读未公开" if entry.get("readStatus") == "hidden" else "未查阅读")
+                    )
+                    summary_lines.append(f"{idx}. {pub} · {title} · {metric_str} (`{entry.get('noteKey') or entry.get('articleKey') or ''}`)")
+                elif kind == "wechat" and record_type == "accounts":
+                    summary_lines.append(
+                        f"{idx}. {entry.get('nickname') or entry.get('username') or ''} (`{entry.get('accountKey') or ''}`)"
+                        f" · {entry.get('totalArticles', 0)} 篇 ({entry.get('earliestDate') or ''}~{entry.get('latestDate') or ''})"
+                        f" · 已查阅读 {entry.get('statsQueriedCount', 0)} 篇"
+                    )
+                elif record_type == "detail":
                     detail_obj = entry.get("brief") or entry.get("result") or entry
                     src = detail_obj.get("source") if isinstance(detail_obj.get("source"), dict) else {}
                     title = detail_obj.get("title") or src.get("title") or "未命名记录"
@@ -1826,9 +1986,20 @@ def source_link_status(work, share):
     return "public_share_unverified"
 
 
+def _xhs_origin(work):
+    for name in ("sourceUrl", "url", "canonicalUrl", "authorUrl", "sourceFallbackUrl", "sourceSearchUrl"):
+        try:
+            url = urlsplit(str(work.get(name) or ""))
+            if url.scheme == "https" and url.netloc in _XHS_HOSTS:
+                return f"https://{url.netloc}"
+        except ValueError:
+            continue
+    return "https://www.xiaohongshu.com"
+
+
 def title_search_url(work):
     keyword = re.sub(r"[^\w\u3400-\u9fff]+", " ", str(work.get("title") or "")).strip()[:100]
-    return "https://www.xiaohongshu.com/search_result?" + urlencode({"keyword": keyword}) if keyword and is_xhs_work(work) else ""
+    return _xhs_origin(work) + "/search_result?" + urlencode({"keyword": keyword}) if keyword and is_xhs_work(work) else ""
 
 
 def xhs_report_fields(work):
@@ -1876,13 +2047,13 @@ def report_work_links(work):
         if not source or not has_matching_work_source(work):
             return "", ""
         url = urlsplit(source)
-        return (_page_url(url), "") if url.hostname in ("www.douyin.com", "www.bilibili.com", *_YOUTUBE_HOSTS, *_TIKTOK_HOSTS) else ("", "")
+        return (_page_url(url), "") if url.hostname in ("www.douyin.com", "www.bilibili.com", *_YOUTUBE_HOSTS, *_TIKTOK_HOSTS, *_WECHAT_HOSTS) else ("", "")
     share = ""
     try:
         url = urlsplit(source)
         query = parse_qs(url.query, keep_blank_values=True)
         token = query.get("xsec_token", [])
-        if (url.scheme == "https" and url.netloc == "www.xiaohongshu.com" and not url.fragment
+        if (url.scheme == "https" and url.netloc in _XHS_HOSTS and not url.fragment
             and re.fullmatch(r"/discovery/item/[a-f\d]{24}", url.path, re.I)
             and str(work.get("noteKey") or "") == "xhs:" + url.path.rsplit("/", 1)[-1].lower()
             and len(token) == 1 and re.fullmatch(r"[A-Za-z0-9_+=/-]{1,512}", token[0])
@@ -1892,9 +2063,9 @@ def report_work_links(work):
         pass
     author_id = str(work.get("authorId") or "")
     if re.fullmatch(r"[a-f\d]{24}", author_id, re.I):
-        return share, "https://www.xiaohongshu.com/user/profile/" + author_id.lower()
+        return share, _xhs_origin(work) + "/user/profile/" + author_id.lower()
     keyword = " ".join(str(work.get(key) or "").strip() for key in ("title", "authorName")).strip()[:160]
-    return share, ("https://www.xiaohongshu.com/search_result?" + urlencode({"keyword": keyword})) if keyword else ""
+    return share, (_xhs_origin(work) + "/search_result?" + urlencode({"keyword": keyword})) if keyword else ""
 
 
 def has_matching_work_source(work):
@@ -1924,6 +2095,9 @@ def has_matching_work_source(work):
     if url.hostname in _TIKTOK_HOSTS:
         tk_id = _tiktok_work_id(url)
         return bool(tk_id and key == "tk:" + tk_id)
+    if url.hostname in _WECHAT_HOSTS:
+        wx_id = _wechat_work_id(url)
+        return bool(wx_id and key == "wx:" + wx_id)
     return False
 
 
@@ -2210,7 +2384,22 @@ def read_run_evidence(run, *, note_key=None, section="works", page=None, at_ms=N
                 positions = [(max(0, match.start()-160), min(len(body), match.end()+160))
                              for match in re.finditer(re.escape(text), body, re.IGNORECASE)]
             else:
-                positions = [(i, min(len(body), i+1500)) for i in range(0, len(body), 1500)]
+                positions = []
+                pos = 0
+                body_len = len(body)
+                while pos < body_len:
+                    if body_len - pos <= 1500:
+                        positions.append((pos, body_len))
+                        break
+                    target = pos + 1500
+                    split_para = body.rfind("\n\n", pos + 900, min(body_len, target + 120))
+                    if split_para != -1:
+                        end = split_para + 2
+                    else:
+                        split_line = body.rfind("\n", pos + 900, min(body_len, target + 120))
+                        end = split_line + 1 if split_line != -1 else target
+                    positions.append((pos, end))
+                    pos = end
             rows = [{"startChar": start, "endChar": end, "text": body[start:end]} for start, end in positions]
         elif section == "images":
             captured = work.get("imageEvidence") or {}
@@ -2448,6 +2637,115 @@ def _validate_profile_options(sort, limit):
         raise BridgeError("INVALID_INPUT", "请选择最近发布、页面顺序或高互动，数量为 1 到 50。")
 
 
+_COMMERCIAL_MEDIA_URL_KEYS = frozenset({"coverUrl", "avatarUrl", "imageUrls", "videoUrl", "headImg", "avatar"})
+_WECHAT_NOISE_KEYS = frozenset({
+    "cover", "coverUrl", "authorAvatar", "avatarUrl", "headUrl", "headImg", "roundHeadImg",
+    "docId", "hashDocId", "objectNonceId", "width", "height",
+})
+_WECHAT_OMIT_WHEN_EMPTY_KEYS = frozenset({
+    "shortTitle", "description", "shareUrl", "durationText", "dateTimeText",
+    "replyNickname", "replyCommentId", "objectId", "username",
+    "author", "commentId", "commentsNextBuffer", "ipLocation",
+    "finderNickname", "finderUsername",
+})
+_WECHAT_NULLABLE_STAT_KEYS = frozenset({
+    "readNum", "shareRate", "hotMultiple", "likeNum", "zaikanNum",
+    "shareNum", "collectNum", "commentCount", "commentEnabled",
+})
+_WECHAT_VIDEO_SEARCH_NULL_KEYS = frozenset({
+    "likeCount", "favCount", "forwardCount", "commentCount",
+    "forwardLikeRatio", "favLikeRatio", "commentLikeRatio",
+})
+
+
+def _compact_commercial_payload(value):
+    """Strip non-clickable CDN image/video URLs from commercial MCP responses to save 20-35% Agent context.
+    Full unmodified data remains persisted in raw.json under runDir."""
+    if isinstance(value, list):
+        return [_compact_commercial_payload(item) for item in value]
+    if isinstance(value, dict):
+        return {
+            k: _compact_commercial_payload(v)
+            for k, v in value.items()
+            if k not in _COMMERCIAL_MEDIA_URL_KEYS
+        }
+    return value
+
+
+def _compact_wechat_payload(value):
+    """Strip non-clickable WeChat CDN image URLs, internal doc hashes, empty noise strings, failed-row null
+    metrics, and 210-char anonymous @stranger commenter tokens from MCP responses (saves ~60-70% context).
+    Preserves readStatus and explicit readNum=None when readStatus=='hidden'. Full data stays in raw.json."""
+    if isinstance(value, list):
+        return [_compact_wechat_payload(item) for item in value]
+    if isinstance(value, dict):
+        is_non_author_comment = (
+            "commentId" in value
+            and not value.get("isAuthor")
+            and isinstance(value.get("username"), str)
+            and value["username"].endswith("@stranger")
+        )
+        is_failed_stat = value.get("status") == "failed" or value.get("readStatus") == "unknown"
+        is_hidden_stat = value.get("readStatus") == "hidden"
+        is_video_search_candidate = (
+            "exportId" in value
+            and not value.get("objectId")
+            and value.get("likeCount") is None
+            and value.get("forwardCount") is None
+            and value.get("favCount") is None
+            and value.get("commentCount") is None
+        )
+        title_norm = value.get("title").strip() if isinstance(value.get("title"), str) else ""
+        out = {}
+        for k, v in value.items():
+            if k in _WECHAT_NOISE_KEYS:
+                continue
+            if k == "username" and is_non_author_comment:
+                continue
+            if k in ("shortTitle", "description") and title_norm and isinstance(v, str) and v.strip() == title_norm:
+                continue
+            if k == "reason" and v == "" and value.get("ok") is True:
+                continue
+            if k in _WECHAT_OMIT_WHEN_EMPTY_KEYS and v == "":
+                continue
+            if is_video_search_candidate and k in _WECHAT_VIDEO_SEARCH_NULL_KEYS and v is None:
+                continue
+            if is_failed_stat and k in _WECHAT_NULLABLE_STAT_KEYS and v is None:
+                continue
+            if is_hidden_stat and k == "readNum":
+                out[k] = None
+                continue
+            out[k] = _compact_wechat_payload(v)
+        return out
+    return value
+
+
+def _compact_wechat_library_preview(items, limit=50):
+    compact = []
+    for raw in items[:limit]:
+        item = _sanitize_library_value(raw)
+        if not isinstance(item, dict):
+            compact.append(item)
+            continue
+        is_unqueried = item.get("statsReady") is False
+        has_comments = bool(item.get("commentsLoaded") or item.get("commentsCachedCount"))
+        row = {}
+        for k, v in item.items():
+            if k in _WECHAT_NOISE_KEYS:
+                continue
+            if k in _WECHAT_OMIT_WHEN_EMPTY_KEYS and v == "":
+                continue
+            if is_unqueried and k in _WECHAT_NULLABLE_STAT_KEYS and v is None:
+                continue
+            if is_unqueried and k == "isHot" and v is False:
+                continue
+            if not has_comments and k in ("commentsLoaded", "commentsCachedCount", "commentsHasMore") and not v:
+                continue
+            row[k] = v
+        compact.append(row)
+    return compact
+
+
 def build_compact_result(action, slug, reply, out_dir=None, should_persist=True, runtime_dir=None, profile_options=None):
     ok = bool(reply.get("ok"))
     data = reply.get("data") if isinstance(reply.get("data"), dict) else {}
@@ -2458,6 +2756,16 @@ def build_compact_result(action, slug, reply, out_dir=None, should_persist=True,
     }
     if action == "library_save_topic" and ok:
         summary.update({k: data[k] for k in ("briefId", "title", "saved", "created") if k in data})
+    if action == "commercial_query" and ok:
+        summary["commercial"] = _compact_commercial_payload(data)
+    if action == "commercial_save_creators" and ok:
+        summary["feishuSync"] = data
+    if action == "wechat_query" and ok:
+        summary["wechat"] = _compact_wechat_payload(data)
+    if action == "library_read" and ok and data.get("kind") == "wechat":
+        for field in ("account", "dateScope", "summary"):
+            if field in data:
+                summary[field] = data[field]
     if action == "library_read" and ok and type(data.get("totalCount")) is int:
         summary["totalCount"] = data["totalCount"]
     for field in ("code", "error", "taskId", "runId", "hint", "retryAt", "riskPersistence", "browserActivity", "candidates"):
@@ -2575,9 +2883,17 @@ def build_compact_result(action, slug, reply, out_dir=None, should_persist=True,
     if isinstance(data.get("suggestions"), list):
         summary["suggestionCount"] = len(data["suggestions"])
         summary["suggestionsPreview"] = data["suggestions"][:30]
-    if isinstance(data.get("items"), list):
+    if action not in ("commercial_query", "wechat_query") and isinstance(data.get("items"), list):
         summary["itemCount"] = len(data["items"])
-        summary["itemsPreview"] = _compact_library_preview(data["items"], limit=10)
+        is_wechat_lib = action == "library_read" and data.get("kind") == "wechat"
+        preview_limit = 50 if is_wechat_lib else 10
+        summary["itemsPreview"] = (
+            _compact_wechat_library_preview(data["items"], limit=preview_limit)
+            if is_wechat_lib
+            else _compact_library_preview(data["items"], limit=preview_limit)
+        )
+        if len(data["items"]) > preview_limit:
+            summary["previewTruncated"] = True
     if action == "status":
         summary["helper"] = helper_diagnostics()
         if ok:
@@ -2586,7 +2902,16 @@ def build_compact_result(action, slug, reply, out_dir=None, should_persist=True,
             if isinstance(data.get("openPlatformTabs"), list):
                 tabs = [_safe_platform_tab(tab) for tab in data["openPlatformTabs"] if isinstance(tab, dict)]
                 data = {**data, "openPlatformTabs": tabs}
-            if data.get("helperUpdateAvailable") and data.get("latestHelperVersion"):
+            running_mcp_ver = parse_helper_version(summary["helper"].get("version"))
+            installed_host_ver = parse_helper_version(data.get("helperVersion"))
+            if running_mcp_ver and installed_host_ver and running_mcp_ver < installed_host_ver:
+                summary["mcpRestartRequired"] = True
+                summary["upgradeHint"] = (
+                    f"当前客户端连接的红研 MCP 进程仍是旧版 v{summary['helper'].get('version')}，"
+                    f"但本机已安装新版 v{data.get('helperVersion')}。"
+                    "无需重新安装或卸载，请在当前 AI 客户端中刷新 MCP 连接或重启客户端，即可立即启用最新工具与参数。"
+                )
+            elif data.get("helperUpdateAvailable") and data.get("latestHelperVersion"):
                 summary["upgradeHint"] = (
                     f"检测到本机红研 AI 连接助手有新版 v{data['latestHelperVersion']}（当前 v{data.get('helperVersion') or '未知'}）。"
                     "PyPI 安装用户运行 `pip install -U hongyan-mcp`（uvx 用户运行 `uvx --refresh hongyan-mcp`）；"
@@ -2641,6 +2966,15 @@ def execute_command(action, payload=None, out_dir=None, slug="", runtime_dir=Non
         if ok:
             data = reply.get("data") or {}
             result["data"] = {key: data[key] for key in ("helperVersion", "extensionVersion") if key in data}
+            running_mcp_ver = parse_helper_version(HELPER_VERSION)
+            installed_host_ver = parse_helper_version(data.get("helperVersion"))
+            if running_mcp_ver and installed_host_ver and running_mcp_ver < installed_host_ver:
+                result["mcpRestartRequired"] = True
+                result["upgradeHint"] = (
+                    f"当前客户端连接的红研 MCP 进程仍是旧版 v{HELPER_VERSION}，"
+                    f"但本机已安装新版 v{data.get('helperVersion')}。"
+                    "无需重新安装或卸载，请在当前 AI 客户端中刷新 MCP 连接或重启客户端，即可立即启用最新工具与参数。"
+                )
         else:
             result.update({key: reply[key] for key in ("code", "error") if key in reply})
         return result
@@ -2771,12 +3105,15 @@ def build_parser():
     p_evidence.add_argument("--offset", type=int, default=0)
     p_evidence.add_argument("--limit", type=int, default=10)
 
-    p_lib = sub.add_parser("library", help="读取红研已有对标监控、选题库、拆解报告、AI 精读库和 YouTube 生词本")
-    p_lib.add_argument("kind", choices=LIBRARY_KINDS, help="monitor=对标监控, topics=选题库, reports=历史拆解, study=精读库, vocab=YouTube生词本")
+    p_lib = sub.add_parser("library", help="读取红研已有对标监控、选题库、拆解报告、AI 精读库、YouTube 生词本或本地公众号索引")
+    p_lib.add_argument("kind", choices=LIBRARY_KINDS, help="monitor=对标监控, topics=选题库, reports=历史拆解, study=精读库, vocab=YouTube生词本, wechat=本机公众号研究库")
     p_lib.add_argument("--query", default="", help="按标题或关键词筛选")
     p_lib.add_argument("--limit", type=int, default=30, help="返回上限（1-100）")
     p_lib.add_argument("--cursor", help="从上一页返回的 nextCursor 继续")
-    p_lib.add_argument("--id", help="按 ID 读取一条选题、拆解或精读笔记")
+    p_lib.add_argument("--id", help="按 ID 读取一条选题、拆解、精读笔记或公众号（支持 accountKey/微信号/昵称）")
+    p_lib.add_argument("--from-date", dest="from_date", help="公众号文章开始日期 YYYY-MM-DD（含）")
+    p_lib.add_argument("--through-date", dest="through_date", help="公众号文章结束日期 YYYY-MM-DD（含）")
+    p_lib.add_argument("--only-headline", dest="only_headline", action="store_true", help="公众号仅返回头条文章")
     p_lib.add_argument("--out", help="自定义落盘目录")
 
     p_save_topic = sub.add_parser("save-topic", help="将提炼的高价值选题与原话依据一键写回红研灵感暂存箱")
@@ -2914,8 +3251,16 @@ def main(argv=None):
             limit = max(1, min(100, int(args.limit)))
             result = execute_command(
                 "library_read",
-                {"kind": args.kind, "query": args.query, "limit": limit,
-                 **({"cursor": args.cursor} if args.cursor else {}), **({"id": args.id} if args.id else {})},
+                {
+                    "kind": args.kind,
+                    "query": args.query,
+                    "limit": limit,
+                    **({"cursor": args.cursor} if args.cursor else {}),
+                    **({"id": args.id} if args.id else {}),
+                    **({"fromDate": args.from_date} if getattr(args, "from_date", None) else {}),
+                    **({"throughDate": args.through_date} if getattr(args, "through_date", None) else {}),
+                    **({"onlyHeadline": True} if getattr(args, "only_headline", False) else {}),
+                },
                 out_dir=args.out,
                 slug=f"library-{args.kind}",
                 runtime_dir=args.runtime_dir,

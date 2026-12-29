@@ -36,11 +36,11 @@ class TestMcpProtocol(unittest.TestCase):
             self.assertEqual(resp["result"]["serverInfo"]["name"], "hongyan-agent-bridge")
             self.assertIn("tools", resp["result"]["capabilities"])
 
-    def test_tools_list_includes_all_12_tools_and_annotations(self):
+    def test_tools_list_includes_all_29_tools_and_annotations(self):
         state = {"protocol": "2025-11-25"}
         resp = mcp_server.handle_rpc({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}, state=state)
         tools = resp["result"]["tools"]
-        self.assertEqual(len(tools), 12)
+        self.assertEqual(len(tools), 29)
         for tool in tools:
             self.assertIn("name", tool)
             self.assertIn("description", tool)
@@ -64,6 +64,8 @@ class TestMcpProtocol(unittest.TestCase):
         self.assertCountEqual([p["name"] for p in prompts], [
             "profile_review", "topic_quick_scan", "work_deep_breakdown",
             "comment_pain_points", "low_follower_benchmark",
+            "commercial_topic_sprint", "commercial_creator_sourcing",
+            "commercial_sponsor_radar", "wechat_account_research", "wechat_video_research",
         ])
         profile = next(t for t in tools if t["name"] == "hongyan_author_overview")
         fields = profile["inputSchema"]["properties"]
@@ -122,7 +124,7 @@ class TestMcpProtocol(unittest.TestCase):
         )
         lines = [json.loads(line) for line in proc.stdout.strip().splitlines()]
         self.assertEqual([msg["id"] for msg in lines], [1, 2, 3, 4])
-        self.assertEqual(len(lines[2]["result"]["tools"]), 12)
+        self.assertEqual(len(lines[2]["result"]["tools"]), 29)
         self.assertEqual(lines[3]["result"]["structuredContent"]["status"], "conditional")
 
 
@@ -152,7 +154,7 @@ class TestFivePlatformTools(unittest.TestCase):
     @patch.object(mcp_server, "execute_command", return_value={"ok": True})
     def test_save_then_read_by_returned_id(self, execute):
         props = mcp_server.TOOL_BY_NAME["hongyan_read_library"]["inputSchema"]["properties"]
-        self.assertEqual(set(props["kind"]["enum"]), {"monitor", "topics", "reports", "study", "vocab"})
+        self.assertEqual(set(props["kind"]["enum"]), {"monitor", "topics", "reports", "study", "vocab", "wechat"})
         topic = {"title": "Travel tips", "note": "private", "sourceUrl": "https://www.youtube.com/watch?v=zjkBMFhNj_g"}
         self.assertFalse(self.call_tool("hongyan_save_topic", topic)["isError"])
         self.assertEqual(execute.call_args.args, ("library_save_topic", topic))
@@ -163,7 +165,7 @@ class TestFivePlatformTools(unittest.TestCase):
         self.assertNotIn("note", receipt)
         self.assertFalse(self.call_tool("hongyan_read_library", {"kind": "topics", "id": receipt["briefId"]})["isError"])
         self.assertEqual(execute.call_args.args, ("library_read", {
-            "kind": "topics", "query": "", "limit": 30, "id": "manual:abc",
+            "kind": "topics", "query": "", "limit": 50, "id": "manual:abc",
         }))
 
     def test_library_links_keep_part_time_and_original_creator(self):
@@ -457,6 +459,31 @@ class TestXiaohongshuLinksAndSilentUpdate(unittest.TestCase):
             diag = host.helper_diagnostics(home=home, clients=("workbuddy",))
             wb = [row for row in diag["mcp"] if row["client"] == "workbuddy"][0]
             self.assertEqual(wb["path"], str(home / ".workbuddy/mcp.json"))
+
+    def test_wechat_and_concurrency_upgrades(self):
+        stats_props = mcp_server.TOOL_BY_NAME["hongyan_wechat_mp_stats"]["inputSchema"]["properties"]
+        for field in ("account", "fromDate", "throughDate", "onlyHeadline", "batchId"):
+            self.assertIn(field, stats_props)
+        digest_props = mcp_server.TOOL_BY_NAME["hongyan_daily_digest"]["inputSchema"]["properties"]
+        self.assertEqual(set(digest_props["kind"]["enum"]), {"hot-board", "demand-sample"})
+
+        compacted = cli._compact_wechat_payload({
+            "exportId": "exp1",
+            "title": "Same Title",
+            "shortTitle": "Same Title",
+            "description": "Same Title",
+            "shareCount": None,
+            "likeCount": None,
+            "locateQuery": "Author Same Title",
+        })
+        self.assertNotIn("shortTitle", compacted)
+        self.assertNotIn("description", compacted)
+        self.assertEqual(compacted["locateQuery"], "Author Same Title")
+
+        self.assertEqual(host.MAX_BROWSER_PENDING, 6)
+        self.assertEqual(host.MAX_GLOBAL_PENDING, 12)
+        self.assertNotIn("wechat_mp_stats", host.BROWSER_HEAVY_ACTIONS)
+        self.assertNotIn("library_read", host.BROWSER_HEAVY_ACTIONS)
 
 
 if __name__ == "__main__":

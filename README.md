@@ -2,7 +2,7 @@
 
 # Hongyan MCP (`hongyan-mcp`)
 
-**Zero-dependency local stdio MCP server for Xiaohongshu (RedNote), Douyin, Bilibili, YouTube and TikTok research in your desktop browser.**
+**Zero-dependency local stdio MCP server for Xiaohongshu (RedNote), Douyin, Bilibili, YouTube, TikTok, and WeChat Official Accounts & Channels research in your desktop browser.**
 
 [![CI](https://github.com/zhangxun-ai/hongyan-mcp/actions/workflows/ci.yml/badge.svg)](https://github.com/zhangxun-ai/hongyan-mcp/actions/workflows/ci.yml)
 [![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
@@ -31,11 +31,11 @@ Start with eight posts in a niche. Check up to three creator profiles for missin
 
 Choose from 23 apps in Hongyan, including DeepSeek Harness, TRAE China, Doubao Work desktop, WorkBuddy and Codex. Connect your AI client to the [Hongyan browser extension](https://extensions.zhangxun.org/hongyan/) with Python 3.10+ and Native Messaging. The extension uses your browser session without exporting cookies.
 
-- Compare how creators introduce the same topic on five platforms. Start with a small sample, then read the transcript or comments for the works you choose.
-- Check claims against saved evidence in `.hongyan/runs/`. Keep Bilibili part numbers (`?p=2`), YouTube video IDs (`watch?v=`) and the original TikTok `@creator/video/…` paths.
+- Compare how creators introduce the same topic across seven platforms, including zero-credit 17-niche daily viral digests, commercial creator quotes/ad-boost verification, and cloud-based WeChat Official Account & Channels research (no browser tab required for WeChat cold-start).
+- Check claims against saved evidence in `.hongyan/runs/`. Keep Bilibili part numbers (`?p=2`), YouTube video IDs (`watch?v=`), original TikTok `@creator/video/…` paths, and honest `lowerBound` precision on `10万+` WeChat reads.
 - Turn a study note or a YouTube vocabulary example into a new idea. Ask Hongyan to save it locally and retrieve it with `hongyan_read_library(kind="topics", id="<briefId>")`.
 
-**Compatibility** · The new tools require an extension that supports all five platforms. Update both the extension and the bridge, then restart your MCP client. Grant YouTube and TikTok access in the Hongyan sidebar on first use. Older extensions still have their original platform limits.
+**Compatibility** · Older store extensions continue to support the core multi-platform tools. Commercial insights, creator sourcing, and WeChat Official Account/Channels tools require the matching Hongyan extension release. Update both the extension and the bridge, then restart your MCP client. Grant YouTube and TikTok access in the Hongyan sidebar on first use.
 
 ---
 
@@ -79,11 +79,11 @@ Since `2026.12.27.2`, missing subtitles are reported as a gap in the evidence. F
 
 If your AI already has a working `hongyan` connection, ask it to check the helper version without reading any pages. You can keep that connection.
 
-- [General Skill ZIP](https://github.com/zhangxun-ai/hongyan-mcp/releases/download/v2026.12.27.2/hongyan-skill.zip) includes only `SKILL.md` and the MIT license. Extract it if your client expects a folder. The command `npx skills add zhangxun-ai/hongyan-mcp --skill hongyan` also works in a project, though a repository install can copy additional source files.
-- [Doubao Work desktop Skill 1.1.0](https://github.com/zhangxun-ai/hongyan-mcp/releases/download/v2026.12.27.2/hongyan-doubao-skill.zip) includes a local, read-only Python wrapper, an icon and instructions. Import it under 插件 · 技能 → + 添加 → 上传技能 and choose 本地电脑 for your task. The wrapper does not start transcription or write back to the library.
+- [General Skill ZIP](https://github.com/zhangxun-ai/hongyan-mcp/releases/download/v2026.12.29.10/hongyan-skill.zip) includes only `SKILL.md` and the MIT license. Extract it if your client expects a folder. The command `npx skills add zhangxun-ai/hongyan-mcp --skill hongyan` also works in a project, though a repository install can copy additional source files.
+- [Doubao Work desktop Skill 1.1.0](https://github.com/zhangxun-ai/hongyan-mcp/releases/download/v2026.12.29.10/hongyan-doubao-skill.zip) includes a local, read-only Python wrapper, an icon and instructions. Import it under 插件 · 技能 → + 添加 → 上传技能 and choose 本地电脑 for your task. The wrapper does not start transcription or write back to the library.
 - [SkillHub](https://skillhub.cn/skills/indiv-hongyan/hongyan) also offers dedicated [transcript](https://skillhub.cn/skills/indiv-hongyan/hongyan-video-transcript) and [Feishu](https://skillhub.cn/skills/indiv-hongyan/hongyan-feishu-sync) workflows in Chinese.
 
-[ZIP checksums](https://github.com/zhangxun-ai/hongyan-mcp/releases/download/v2026.12.27.2/SHA256SUMS.txt) · Both downloads require a separate local bridge and the Hongyan Pro extension for live research. AI and transcription charges may apply.
+[ZIP checksums](https://github.com/zhangxun-ai/hongyan-mcp/releases/download/v2026.12.29.10/SHA256SUMS.txt) · Both downloads require a separate local bridge and the Hongyan Pro extension for live research. AI and transcription charges may apply.
 
 ### 2. Choose your AI app
 
@@ -105,7 +105,7 @@ These steps match extension `26.12.26.2` and helper `2026.12.26.13` or later. If
 <details>
 <summary>Standalone installation and 22 client codes</summary>
 
-Skip this section if you used the extension to install the helper. Keep the Python 3.10+ environment available to the host. For PyPI, use `python -m pip install --upgrade hongyan-mcp==2026.12.27.2` and replace `python3 install.py` below with `hongyan-install`. For source installs, first run `git clone https://github.com/zhangxun-ai/hongyan-mcp.git` followed by `cd hongyan-mcp`.
+Skip this section if you used the extension to install the helper. Keep the Python 3.10+ environment available to the host. For PyPI, use `python -m pip install --upgrade hongyan-mcp==2026.12.29.10` and replace `python3 install.py` below with `hongyan-install`. For source installs, first run `git clone https://github.com/zhangxun-ai/hongyan-mcp.git` followed by `cd hongyan-mcp`.
 
 Pick one command for your browser, substitute your client code and preview the plan. The IDs below match the respective stores. Check your actual extension ID for an unpacked build.
 
@@ -220,24 +220,53 @@ For diagnostics, use `hongyan doctor` to check registration or `hongyan status -
 
 ---
 
-## 12 MCP tools
+## 29 MCP tools
+
+### Core Multi-Platform Research (12 tools)
 
 | Tool | Purpose |
 | --- | --- |
 | `hongyan_preflight` | Check whether the requested data exists before starting a search. |
-| `hongyan_status` | Use `connectionOnly=true` for a connection and version check. Full status also includes Pro access, budgets and open tabs. |
-| `hongyan_read_current_page` | Read the open page, including available free captions and cached transcripts. Xiaohongshu image capture and local OCR are optional. |
+| `hongyan_status` | Use `connectionOnly=true` for a connection and version check. Full status also includes Pro access, budgets, open tabs and active tasks. |
+| `hongyan_read_current_page` | Read the open page (including WeChat MP articles at 0 credits), available free captions and cached transcripts. Xiaohongshu image capture and local OCR are optional. |
 | `hongyan_search_sample` | Sample 8 results by default, up to 80. Use `sort="latest"` and `timeRange="week"` for recent work. Only Xiaohongshu and Douyin offer `dual`. |
 | `hongyan_keyword_suggest` | Collect autocomplete or related search terms where available. |
 | `hongyan_author_overview` | Select 1–50 posts from a public profile by publication date, page order or visible engagement. Read `selectedWorks` and `selection` for the results and sample limits. Reuse a sample with `profileRunDir`. |
-| `hongyan_enrich_works` | Fill gaps in up to 10 works per batch. Select transcripts and comments separately. |
+| `hongyan_enrich_works` | Fill gaps in up to 10 works per batch (including 0-credit WeChat MP article Markdown). Select transcripts and comments separately; explicit user consent required before paid transcription. |
 | `hongyan_evidence` | Query a saved run by date, followers, OCR page, timestamp or comment thread. |
-| `hongyan_read_library` | Read monitor hits (`monitor`), topics (`topics`), reports (`reports`), study notes (`study`) or YouTube vocabulary (`vocab`). |
+| `hongyan_read_library` | Read monitor hits (`monitor`), topics (`topics`), reports (`reports`), study notes (`study`), YouTube vocabulary (`vocab`) or local WeChat MP research (`wechat`). |
 | `hongyan_save_topic` | Save an idea to the local inbox. Keep the returned `briefId` to look it up later. |
 | `hongyan_resume_task` | Continue the original task after verification or confirmation of a valid quote. |
 | `hongyan_task_status` | Check progress, saved work, failures and billing before retrying. |
 
-Only `hongyan_preflight`, `hongyan_status`, `hongyan_evidence` and `hongyan_task_status` set `readOnlyHint: true`. Other tools may save local receipts. Only `hongyan_save_topic` writes to the extension’s idea inbox. No tool posts, likes or comments on a platform.
+### Commercial Insights & Creator Sourcing (10 tools)
+
+| Tool | Purpose |
+| --- | --- |
+| `hongyan_daily_digest` | Zero-credit daily viral digest across 17 niches (`kind="hot-board"` or `"demand-sample"`), with small-account breakout filtering. |
+| `hongyan_hot_board` | Fetch official Xiaohongshu Pugongying or Douyin low-fan/high-play/high-fan hot boards (quote first, 24h free revisit). |
+| `hongyan_demand_verify` | Verify official keyword search demand, 30-day trend, and audience demographics on Xiaohongshu/Douyin (0 credits if unindexed). |
+| `hongyan_creator_search` | Search 20 officially quoted creators per page across Xiaohongshu/Douyin/Bilibili with budget, fan range, and lookalike filters. |
+| `hongyan_creator_commercial_notes` | Audit Xiaohongshu sponsored notes for ad-boost ratio, organic cost-per-read, and active brand sponsors. |
+| `hongyan_creator_commercial_card` | Query single-creator commercial quote, MCN, and audience profile (`basic` or `full` tier). |
+| `hongyan_creator_commercial_compare` | Side-by-side commercial comparison of 2–3 creators on the same platform (reuses 24h cache at 0 credits). |
+| `hongyan_douyin_fans_interest` | Inspect Douyin creator fans' top search keywords over the past 3 days and unmet topic gaps. |
+| `hongyan_douyin_video_stats` | Retrieve Xingtu public total views and engagement rates for a Douyin video. |
+| `hongyan_save_commercial_creators` | Non-destructively write 1–10 vetted creators into the user's connected Feishu Bitable (`confirmWrite=true` after preview). |
+
+### WeChat Official Accounts & Channels (7 tools, cloud-backed)
+
+| Tool | Purpose |
+| --- | --- |
+| `hongyan_wechat_mp_articles` | Fetch WeChat Official Account article catalog without opening a browser tab (pass any public `mp.weixin.qq.com/s` URL for 0-credit cold-start resolution). |
+| `hongyan_wechat_mp_stats` | Batch-query real reads, likes, zaikan and shares (1–50 articles; supports `account`+`fromDate`+`throughDate` one-shot fill, `batchId` bulk-discount lock, and honest `10万+` `lowerBound` reporting). |
+| `hongyan_wechat_mp_comments` | Fetch featured comments and author replies on a WeChat article (supports `contentId` thread expansion). |
+| `hongyan_wechat_video_search` | Search compliant public WeChat Channels candidates with `exportId` and `locateQuery` (redundant text deduplicated). |
+| `hongyan_wechat_video_detail` | Enrich 1–10 WeChat Channels videos with real shares/likes/comments and 64-bit `objectId` (15-min session cache & bounded concurrency). |
+| `hongyan_wechat_video_profile` | Fetch compliant public profile and recent works for a WeChat Channels creator. |
+| `hongyan_wechat_video_comments` | Fetch public comments, author reply flags, and `burstSignal` time-clustering alerts for a WeChat Channels video. |
+
+Only `hongyan_preflight`, `hongyan_status`, `hongyan_evidence` and `hongyan_task_status` set `readOnlyHint: true`. Other tools may save local receipts. Only `hongyan_save_topic` (local inbox) and `hongyan_save_commercial_creators` (explicitly confirmed Feishu Bitable) write back data. No tool posts, likes or comments on any platform. Cross-client concurrency is protected by `host.py` backpressure (`MAX_BROWSER_PENDING=6`, `MAX_GLOBAL_PENDING=12`, returning `BRIDGE_BUSY` while isolating non-browser WeChat and library reads).
 
 ### Compare posts from the same creator
 
@@ -291,7 +320,7 @@ Visit the [Hongyan MCP listing on Glama](https://glama.ai/mcp/servers/zhangxun-a
 python3 -m unittest discover -s tests -v
 
 # Test an existing wheel in a disposable environment
-python3 tests/check_wheel.py dist/hongyan_mcp-2026.12.27.2-py3-none-any.whl
+python3 tests/check_wheel.py dist/hongyan_mcp-2026.12.29.10-py3-none-any.whl
 
 # Smoke-test the stdio MCP server directly
 printf '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25"}}\n{"jsonrpc":"2.0","id":2,"method":"tools/list"}\n' | python3 mcp_server.py

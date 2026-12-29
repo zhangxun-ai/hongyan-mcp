@@ -2,6 +2,22 @@
 
 All notable changes to `hongyan-mcp` are documented in this file.
 
+## [2026.12.29.10] - 2026-12-29
+
+### English
+
+- **29 MCP Tools Across 7 Platforms**: Added 10 commercial insights & creator sourcing tools (`hongyan_daily_digest`, `hongyan_hot_board`, `hongyan_demand_verify`, `hongyan_creator_search`, `hongyan_creator_commercial_notes`, `hongyan_creator_commercial_card`, `hongyan_creator_commercial_compare`, `hongyan_douyin_fans_interest`, `hongyan_douyin_video_stats`, `hongyan_save_commercial_creators`) and 7 WeChat Official Accounts & Channels tools (`hongyan_wechat_mp_articles`, `hongyan_wechat_mp_stats`, `hongyan_wechat_mp_comments`, `hongyan_wechat_video_search`, `hongyan_wechat_video_detail`, `hongyan_wechat_video_profile`, `hongyan_wechat_video_comments`), plus `hongyan_read_library(kind="wechat")` and 5 new MCP workflow prompts (10 prompts total).
+- **WeChat Official Account Cold-Start & Honest `10万+` Precision**: Lookup unindexed WeChat accounts without opening a browser tab by passing any public `mp.weixin.qq.com/s` URL (`WECHAT_ACCOUNT_RESOLVE_NEEDED` guides cold-start cleanly); fill missing monthly stats in one call via `account` + `fromDate` + `throughDate` and preserve bulk discounts across retries with `batchId`; report `10万+` (`100001`) strictly as `lowerBound` with `shareRateIsUpperBound` and `readPrecisionNote`.
+- **WeChat Channels Compaction & Cross-Client Backpressure**: Deduplicated redundant `shortTitle`/`description` text on WeChat video search items (~31% smaller agent payload) while preserving `locateQuery` and `burstSignal`; added cross-client backpressure caps (`MAX_BROWSER_PENDING=6`, `MAX_GLOBAL_PENDING=12`, `BRIDGE_BUSY`) in `host.py` while isolating non-browser WeChat and local library reads.
+- **Consent & Forward Compatibility**: Preserved `v2026.12.27.2` explicit user-consent guardrails for video transcription and cloud retrieval. Earlier store extensions continue to support the core tools; commercial and WeChat tools require the matching Hongyan extension release.
+
+### 简体中文
+
+- **扩展至 7 平台 29 个 MCP 工具**：新增 10 个商业爆款早报与达人选号工具（0 积分 17 赛道早报 `hongyan_daily_digest`、官方热榜 `hongyan_hot_board`、关键词需求验真 `hongyan_demand_verify`、三端报价达人检索/商单验真/比价/飞书非破坏式入表、抖音粉丝热词与星图公开播放），以及 7 个微信公众号与微信视频号合规研究工具、本机公众号库 `hongyan_read_library(kind="wechat")` 与 5 个新工作流 Prompt（共 10 个）。
+- **公众号无网页冷启动、一键补缺与 `10万+` 下限诚实口径**：未入库纯中文公众号遇 `WECHAT_ACCOUNT_RESOLVE_NEEDED` 可直接联网找任意公开 `mp.weixin.qq.com/s` 链接传 `url` 0 积分冷启动，无需打开网页；`hongyan_wechat_mp_stats` 支持直接传 `account+fromDate+throughDate` 一键补缺并透传 `batchId` 15 分钟锁住 4 积分/篇优惠；`10万+`（`100001`）严格标为 `lowerBound` 并附 `shareRateIsUpperBound` 与 `readPrecisionNote`，绝不当精确阅读误算转发率。
+- **视频号载荷瘦身与跨客户端高并发背压**：视频号搜索去重等值重复文案（实测上下文体积瘦身 31.2%）并保留 `locateQuery` 与 `burstSignal`；`host.py` 新增跨客户端全局背压上限（浏览器在途 6 / 全局 12，满载返 `BRIDGE_BUSY`），且不占浏览器的微信云端与本地库读取与浏览器任务完全隔离。
+- **保持授权守卫与向下兼容**：完整保留 `v2026.12.27.2` 的视频缺稿与转录明确授权安全约束。旧版商店扩展继续兼容既有核心工具，新增商业选号与微信生态工具需搭配对应新版红研扩展使用。
+
 ## [2026.12.27.2] - 2026-12-27
 
 - Missing subtitles now produce a factual note in the digest. Tool descriptions, prompts and the Skill ask agents to stay within the user’s authorization for transcription or cloud retrieval. This update leaves the extension’s billing controls and the twelve-tool interface unchanged.
