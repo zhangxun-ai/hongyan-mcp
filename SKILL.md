@@ -80,3 +80,12 @@ description: 当用户要看小红书、抖音、哔哩哔哩、YouTube、TikTok
 - 小红书只展示 `public_share_verified` 或 `public_share_session` 的 `sourceMarkdown`；强核验传 `sourceLinks: true`；缺分享链用 `fallbackMarkdown` 或标题与作者，禁拼 `/explore/<id>` 裸链。
 - 抖音按口播时间点标出处；B 站搜索用 `general`，保留 `?p=2` 与 `bili:BV...:p2`；YouTube 用 `yt:<ID>` 与 `watch?v=`；TikTok 优先含 @作者 链接或 `tk:<ID>` 先取 WebVTT。
 - 给可核验结论与证据；拆解按 `mm:ss` 标节奏，评论引原话；核对 `gaps` 标截断/缺稿；均值、中位数、赞粉比仅用 `exact` 写分母，区分 `approximate`/`lowerBound`/`unknown`（未知不算零），约数上界须经同意传 `allowApproximateBounds: true`。
+
+## 专项子技能目录（离线可用 + 实时桥接）
+
+- `skills/xhs-comment-analyzer/SKILL.md`：小红书/抖音/B站评论痛点与 0 赞追问离线聚类（含零依赖 `scripts/analyze_comments.py`）。
+- `skills/xiaohongshu-account-analyzer/SKILL.md`：对标账号分析、近 15 期非置顶中位数基线与低粉爆款识别。
+- `skills/douyin-bilibili-video-summary/SKILL.md`：抖音文案提取、B 站分集免费公开字幕水合与 `[mm:ss]` 原片核验。
+- `skills/youtube-bilingual-study/SKILL.md`：YouTube 双语字幕精读与频道 Outlier 黑马识别（严禁下载 YouTube 音视频文件）。
+- `skills/tiktok-outlier-product-research/SKILL.md`：TikTok 选品数据分析、Outlier 倍数与商品锚点/广告标识甄别。
+- `skills/social-media-to-feishu-obsidian/SKILL.md`：跨平台调研成果同步至飞书多维表格与保留个人批注的 Obsidian 剪藏。

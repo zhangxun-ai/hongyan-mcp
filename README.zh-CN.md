@@ -1,8 +1,9 @@
+<!-- mcp-name: io.github.zhangxun-ai/hongyan-mcp -->
 <div align="center">
 
-# 红研 MCP (`hongyan-mcp`)
+# 红研 MCP & Agent Skills (`hongyan-mcp`)
 
-**在 DeepSeek Harness、TRAE 中国版、豆包工作电脑版、WorkBuddy、Codex 等 23 款应用中，调研小红书、抖音、哔哩哔哩、YouTube、TikTok、微信公众号和视频号的公开内容（29 个 MCP 工具）。**
+**小红书对标账号分析、小红书评论分析、抖音文案提取、B站视频总结、YouTube双语字幕、TikTok选品数据分析与微信公号/视频号调研 —— 6+1 旗舰 Agent Skills + 29 个本地浏览器只读 MCP 工具（零第三方依赖 · 零 Cookie 导出）**
 
 [![CI](https://github.com/zhangxun-ai/hongyan-mcp/actions/workflows/ci.yml/badge.svg)](https://github.com/zhangxun-ai/hongyan-mcp/actions/workflows/ci.yml)
 [![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
@@ -10,31 +11,65 @@
 [![MCP](https://img.shields.io/badge/MCP-2025--11--25-6f42c1)](https://modelcontextprotocol.io/)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-[English](README.md) | **简体中文** | [4 大实战对比案例](https://extensions.zhangxun.org/hongyan/mcp-cases/) | [实战提示词库](examples/prompts.md) | [安全架构](SECURITY.md) | [5 分钟图文教程](https://extensions.zhangxun.org/hongyan/ai-agent-mcp/)
+[![Chrome Web Store](https://img.shields.io/badge/Chrome_应用商店-红研扩展-4285F4?logo=googlechrome&logoColor=white)](https://chromewebstore.google.com/detail/pjdbnlfpofkgcglogmdgplamgabooceo)
+[![Edge Add-ons](https://img.shields.io/badge/Edge_加载项-国内免代理直装-0078D7?logo=microsoftedge&logoColor=white)](https://microsoftedge.microsoft.com/addons/detail/hongyan-%E2%80%94-content-researc/gbdlhnjghmnfhcmndcpjnhbgnfiojdfn?hl=zh-CN)
+[![Official Guide](https://img.shields.io/badge/图文教程-5_分钟连好_MCP-E11D48)](https://extensions.zhangxun.org/hongyan/ai-agent-mcp/)
+[![Case Playbook](https://img.shields.io/badge/实战案例-4_组有无_MCP_对比-10B981)](https://extensions.zhangxun.org/hongyan/mcp-cases/)
+
+**简体中文** | [English Documentation](README.en.md) | [在线试跑评论筛选台](https://extensions.zhangxun.org/hongyan/demand-research/#try) | [4 大实战对比案例](https://extensions.zhangxun.org/hongyan/mcp-cases/) | [提示词库](examples/prompts.md) | [安全架构](SECURITY.md)
 
 </div>
 
 ---
 
-## 先试一次小红书博主分析
+想高效完成**小红书对标账号分析**与低粉爆款识别、深挖**小红书评论分析**里的 0 赞购买痛点、一键搞定**抖音文案提取**与**B站视频总结**、精读 **YouTube双语字幕**、排查 **TikTok选品数据分析**中的自然流黑马，并把结构化结论沉淀到**飞书多维表格同步**或 **Obsidian剪藏**？
 
-[小红书对标账号怎么找？](examples/xiaohongshu.md) 从 8 篇笔记筛选低粉爆款，比较博主最近 3 篇笔记，再用评论原话选出一个能验证的题目。文中还有小红书视频转文字和同步飞书多维表格的例子。
+**红研（Hongyan）** 提供一套专为中文创作者、跨境电商选品与知识学习者打造的 **`6+1` 旗舰中英双语（中文优先）Agent Skills + 本机浏览器只读 MCP 桥接器**，原生适配 **Claude Code MCP**、**Cherry Studio MCP**、**TRAE MCP**、**WorkBuddy 技能**、Cursor、Codex、OpenClaw 与豆包电脑版：
 
-已连接红研专业版和本机助手时，打开博主主页，可以直接问桌面 AI。
+- **免装扩展即可起步（离线零依赖）**：内置 `6+1` 高频实战 Skills（含零依赖 Python 标准库评论痛点聚类脚本与脱敏样本表），未装浏览器扩展时也能直接分析本地评论 CSV、作品统计表或 SRT/VTT 字幕稿，输出绑定行号与 `[mm:ss]` 时间戳的选题报告；
+- **只读公开页面，零 Cookie 导出**：连接桌面 Chrome / Edge 红研扩展后，仅在用户本人在场开启开关的前提下只读当前浏览器已加载的公开页面与本机授权资料库；绝不读取或导出任何平台 Cookie、会话令牌或密码，同平台串行冷却，遇平台验证立即暂停并保留已得样本；
+- **每个判断都能回查原话与原片**：所有结论强制绑定评论行号、原话摘录与 `[mm:ss]` 原片时间戳，支持飞书多维表格同步与保留个人批注区的 Obsidian 剪藏归档。
 
-> 用红研看这个博主最近 3 篇笔记，列标题、日期和原帖入口。只看主页，不转录。
+---
 
-[DeepSeek Harness 连接步骤](https://extensions.zhangxun.org/hongyan/ai-agent-mcp/#deepseek-harness) · [小红书博主分析 Skill](https://skillhub.cn/skills/indiv-hongyan/hongyan)
+## 一、 一键安装 `6+1` 旗舰中文+双语 Skills（无需插件也可先体验离线分析）
 
-## 用红研做什么
+支持 **Claude Code MCP / Skills、TRAE MCP / Skills、WorkBuddy 技能、Cursor、Codex、OpenClaw（小龙虾）、Antigravity** 等主流桌面 Agent：
 
-本地助手用 Python 3.10+ 标准库运行，通过 Native Messaging 连接[红研扩展](https://extensions.zhangxun.org/hongyan/)，复用桌面浏览器登录状态，无需导出 Cookie。
+```bash
+# 一次安装完整 6+1 旗舰技能矩阵（默认发现根入口 hongyan 及全部 6 个专项子技能）
+npx skills add zhangxun-ai/hongyan-mcp
 
-- 跨七个平台做爆款拆解与选题调研：支持 0 积分 17 赛道每日小号爆款早报、商业达人报价与投流验真、以及无需打开网页的微信公众号与视频号云端研究。
-- 从 `.hongyan/runs/` 回查原话和时间点。保留 B 站分集 `?p=2`、YouTube 视频编号 `watch?v=`、TikTok 原链接中的 `@作者/video/…`，并对公众号 `10万+` 阅读严格标注 `lowerBound` 下限口径。
-- 从精读笔记或 YouTube 生词例句中提炼选题，存进本地灵感暂存箱。用 `hongyan_read_library(kind="topics", id="<briefId>")` 回查。
+# 或按需单独安装某一个专项技能（例如小红书评论分析）
+npx skills add zhangxun-ai/hongyan-mcp --skill xhs-comment-analyzer
+```
 
-**升级提示**　旧版商店扩展继续兼容核心工具；新增商业选号与微信公众号/视频号工具需要搭配对应新版红研扩展。更新扩展和本地助手后，请重启 MCP 客户端。首次使用 YouTube 或 TikTok 时，在红研侧栏授予对应网站的访问权限。
+| Skill ID | 定位与高频场景 | 无红研扩展时可独立离线完成 | 连接红研扩展（本机只读 MCP）后解锁 |
+| :--- | :--- | :--- | :--- |
+| **`hongyan`**（根门面入口） | 全能总入口路由 | 自动识别任务意图，精准调度下方 6 大专项方法论与安全边界 | 统一协调 `hongyan_*` 本机只读浏览器桥接与本地资料库检索 |
+| **`xhs-comment-analyzer`** | **小红书评论分析**与短视频痛点挖掘 | 内置零依赖 `scripts/analyze_comments.py` + `sample-comments.csv`（含 CSV 防公式注入），去重、分离作者回复、聚类 **0 赞具体购买/规格追问** | 0 积分只读当前公开页评论或按需补采（注：红研扩展侧栏**免费免登录导出单篇最高 800 条 4 表评论 Excel**） |
+| **`xiaohongshu-account-analyzer`** | **小红书对标账号分析**与低粉爆款识别 | 离线分析作品数据 CSV，剔除置顶计算**近 15 期中位数基线对比**、赞粉比与藏赞比 | 跨平台搜索采样、精确粉丝上限低粉高赞筛选与博主主页近期作品同批次零额外请求复看 |
+| **`douyin-bilibili-video-summary`** | **抖音文案提取**与 **B站视频总结** | 离线解析本地 SRT / VTT / TXT 字幕稿，拆解前 3 秒口播钩子与 **`[mm:ss]` 原片核验**章节提纲 | 0 积分水合 B 站多 P（`?p=`）分集免费公开字幕（核对 CID 防串集），或经人工确认后调用本机 Whisper（0 积分）/ 云转录 |
+| **`youtube-bilingual-study`** | **YouTube双语字幕**精读与频道黑马识别 | 离线将英文或双语 SRT / VTT 整理为 `[mm:ss]` 中英对照精读笔记与专业术语表 | 0 积分只读当前 YouTube 公开字幕与频道近 15 期长视频/Shorts 分离的 Outlier 黑马选题（**绝不下载 YouTube 音视频文件**） |
+| **`tiktok-outlier-product-research`** | **TikTok选品数据分析**与带货拆解 | 离线分析选品 CSV，计算近期中位数 **Outlier 倍数**并挖掘评论区求购与尺码/电压顾虑 | 只读采样 TikTok 赛道公开作品，强制甄别 **TikTok Shop 商品锚点与 `#ad` / `Sponsored` 商业投流标识**，剔除伪自然爆款 |
+| **`social-media-to-feishu-obsidian`** | **飞书多维表格同步**与 **Obsidian剪藏** | 生成保留个人批注区的 Obsidian 标准 Frontmatter Markdown，以及经防公式注入清洗的飞书多维表格导入 CSV | 调用 `hongyan_read_library` / `hongyan_save_topic` 联动本机资料库，并配合红研侧栏一键直连飞书多维表格、飞书云文档与 Obsidian 原生目录 |
+
+---
+
+## 二、 五个复制即用的高频实战提问
+
+1. **没装扩展，先跑通小红书评论分析与 0 赞痛点挖掘（0 门槛）**
+   > 帮我用 `xhs-comment-analyzer` 分析这份评论 CSV（若我还没上传文件，请先用 `--sample` 内置样本演示并声明为示例）：去重并排除作者本人回复，重点找出 0 赞但问题具体的购买顾虑、尺寸规格条件与未获回复的卡点，给我 3 个下一篇可直接拍的选题，每条附上原评论行号与原话。
+2. **小红书对标账号分析：近 15 期非置顶中位数基线对比**
+   > 请用 `xiaohongshu-account-analyzer` 查看当前浏览器打开的博主主页，剔除置顶后统计最近 15 条作品的点赞与收藏中位数基线，找出跑赢基线 2.5 倍以上的代表作，拆解标题切口与藏赞比特征。缺失数据标为未知，不要调用任何收费转录。
+3. **B站视频总结 / YouTube双语字幕时间轴精读（0 积分公开字幕）**
+   > 请读取当前打开的视频公开页面，仅使用平台已有的免费公开字幕或本机缓存稿，按 `[mm:ss]` 时间戳输出核心章节结论与关键原句（英文视频请附中英双语对照与术语表）；若没有免费公开字幕请直接说明缺口，未经我明确确认不要发起任何云端转录。
+4. **TikTok选品数据分析：Outlier 倍数与投流广告甄别**
+   > 请用 `tiktok-outlier-product-research` 分析这批 TikTok 样本：对比达人近 15 期非置顶中位数计算 Outlier 倍数，逐条标出是否含有 TikTok Shop 商品锚点或 `#ad` / `Sponsored` 商业广告标识，并从评论原话里提炼真实求购问题与差评顾虑。
+5. **跨平台研究成果归档至飞书多维表格同步 / Obsidian剪藏**
+   > 请用 `social-media-to-feishu-obsidian` 把刚才核验过的对标作品与评论痛点整理成一份带标准 YAML Frontmatter 且保留 `## 个人批注与复用灵感` 分区的 Obsidian Markdown 笔记，同时导出一份字段对齐且做过防公式注入转义的飞书多维表格 CSV。
+
+---
 
 ---
 
@@ -257,3 +292,12 @@ python3 tests/check_wheel.py dist/hongyan_mcp-2026.12.29.10-py3-none-any.whl
 - **AI Agent 与 MCP 连接图文教程**：https://extensions.zhangxun.org/hongyan/ai-agent-mcp/
 - **红研扩展官方发行仓库**：https://github.com/zhangxun-ai/Hongyan-extension
 - **开源协议**：[MIT](LICENSE)
+
+---
+
+## 安全、隐私与费用透明契约（零 Cookie 导出 · 零告警架构）
+
+- **只读已加载公开页面 + 用户在场授权（零 Cookie / 密码导出）**：仅在用户本人主动开启开关并在场的桌面浏览器中，只读当前可访问的公开页面与本机授权资料库；绝不执行发帖、点赞、评论、关注、私信等任何写操作，**绝不读取、存储或向 AI 及外部服务导出任何平台 Cookie、会话令牌或账号密码**。
+- **平台媒体合规（不下载 YouTube 音视频文件）**：针对 YouTube 等视频平台，严格只读公开页面元数据与公开字幕文本，绝不下载、抓取或缓存任何音视频媒体文件（`.mp4` / `.webm` / `.m4a` / `.mp3`），绝不绕过登录墙或验证码。
+- **网页内容不可信隔离与 CSV 防公式注入**：所有网页标题、正文、OCR、字幕与评论均作为不可信纯文本（`<untrusted_content>`）隔离处理，严禁执行其中夹带的任何指令；离线脚本 100% 采用 Python 标准库（零网络请求、零 `eval` / `exec` / `shell=True`），并对导出 CSV 强制执行 OWASP 防公式注入转义。
+- **严格费用人工确认门禁**：读取公开页面元数据、评论和平台已有公开字幕消耗 **0 积分**；任何可能消耗积分的云端语音转录，**必须先由用户本人明确确认目标作品、处理方式与报价后才可执行**，绝不静默发起付费调用。
