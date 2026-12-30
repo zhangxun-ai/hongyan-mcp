@@ -38,10 +38,10 @@
 
 ```bash
 # 一次安装完整 6+1 旗舰技能矩阵（默认发现根入口 hongyan 及全部 6 个专项子技能）
-npx skills add zhangxun-ai/hongyan-mcp
+npx skills add zhangxun-ai/hongyan-mcp --full-depth
 
 # 或按需单独安装某一个专项技能（例如小红书评论分析）
-npx skills add zhangxun-ai/hongyan-mcp --skill xhs-comment-analyzer
+npx skills add zhangxun-ai/hongyan-mcp --full-depth --skill xhs-comment-analyzer
 ```
 
 | Skill ID | 定位与高频场景 | 无红研扩展时可独立离线完成 | 连接红研扩展（本机只读 MCP）后解锁 |

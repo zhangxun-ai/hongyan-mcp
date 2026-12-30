@@ -83,10 +83,10 @@ Since `2026.12.27.2`, missing subtitles are reported as a gap in the evidence. F
 
 ```bash
 # Install the root hongyan umbrella skill + all 6 focused workflow skills (includes offline zero-dependency comment CSV analyzer)
-npx skills add zhangxun-ai/hongyan-mcp
+npx skills add zhangxun-ai/hongyan-mcp --full-depth
 
 # Or install a single standalone skill (works offline without the browser extension!)
-npx skills add zhangxun-ai/hongyan-mcp --skill xhs-comment-analyzer
+npx skills add zhangxun-ai/hongyan-mcp --full-depth --skill xhs-comment-analyzer
 ```
 
 If your AI already has a working `hongyan` connection, ask it to check the helper version without reading any pages. You can keep that connection.
