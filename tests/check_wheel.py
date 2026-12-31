@@ -54,7 +54,7 @@ def check_wheel(wheel):
         )
         for command in (("hongyan-mcp",), ("python", "-I", "-m", "mcp_server"), ("hongyan", "mcp")):
             init, tools = map(json.loads, run(*command, stdin=messages).splitlines())
-            if init["result"]["serverInfo"]["version"] != server["version"] or len(tools["result"]["tools"]) != 29:
+            if init["result"]["serverInfo"]["version"] != server["version"] or len(tools["result"]["tools"]) != 12:
                 raise AssertionError(f"MCP entry point failed: {command}")
             profile = next(t for t in tools["result"]["tools"] if t["name"] == "hongyan_author_overview")
             props = profile["inputSchema"]["properties"]

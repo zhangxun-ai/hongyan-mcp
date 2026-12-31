@@ -91,11 +91,11 @@ npx skills add zhangxun-ai/hongyan-mcp --full-depth --skill xhs-comment-analyzer
 
 If your AI already has a working `hongyan` connection, ask it to check the helper version without reading any pages. You can keep that connection.
 
-- [General Skill ZIP](https://github.com/zhangxun-ai/hongyan-mcp/releases/download/v2026.12.29.10/hongyan-skill.zip) includes only `SKILL.md` and the MIT license. Extract it if your client expects a folder. The command `npx skills add zhangxun-ai/hongyan-mcp --skill hongyan` also works in a project, though a repository install can copy additional source files.
-- [Doubao Work desktop Skill 1.1.0](https://github.com/zhangxun-ai/hongyan-mcp/releases/download/v2026.12.29.10/hongyan-doubao-skill.zip) includes a local, read-only Python wrapper, an icon and instructions. Import it under 插件 · 技能 → + 添加 → 上传技能 and choose 本地电脑 for your task. The wrapper does not start transcription or write back to the library.
+- [General Skill ZIP](https://github.com/zhangxun-ai/hongyan-mcp/releases/download/v2026.12.31.6/hongyan-skill.zip) includes only `SKILL.md` and the MIT license. Extract it if your client expects a folder. The command `npx skills add zhangxun-ai/hongyan-mcp --skill hongyan` also works in a project, though a repository install can copy additional source files.
+- [Doubao Work desktop Skill 1.1.0](https://github.com/zhangxun-ai/hongyan-mcp/releases/download/v2026.12.31.6/hongyan-doubao-skill.zip) includes a local, read-only Python wrapper, an icon and instructions. Import it under 插件 · 技能 → + 添加 → 上传技能 and choose 本地电脑 for your task. The wrapper does not start transcription or write back to the library.
 - [SkillHub](https://skillhub.cn/skills/indiv-hongyan/hongyan) also offers dedicated [transcript](https://skillhub.cn/skills/indiv-hongyan/hongyan-video-transcript) and [Feishu](https://skillhub.cn/skills/indiv-hongyan/hongyan-feishu-sync) workflows in Chinese.
 
-[ZIP checksums](https://github.com/zhangxun-ai/hongyan-mcp/releases/download/v2026.12.29.10/SHA256SUMS.txt) · Both downloads require a separate local bridge and the Hongyan Pro extension for live research. AI and transcription charges may apply.
+[ZIP checksums](https://github.com/zhangxun-ai/hongyan-mcp/releases/download/v2026.12.31.6/SHA256SUMS.txt) · Both downloads require a separate local bridge and the Hongyan Pro extension for live research. AI and transcription charges may apply.
 
 ### 2. Choose your AI app
 
@@ -117,7 +117,7 @@ These steps match extension `26.12.26.2` and helper `2026.12.26.13` or later. If
 <details>
 <summary>Standalone installation and 22 client codes</summary>
 
-Skip this section if you used the extension to install the helper. Keep the Python 3.10+ environment available to the host. For PyPI, use `python -m pip install --upgrade hongyan-mcp==2026.12.29.10` and replace `python3 install.py` below with `hongyan-install`. For source installs, first run `git clone https://github.com/zhangxun-ai/hongyan-mcp.git` followed by `cd hongyan-mcp`.
+Skip this section if you used the extension to install the helper. Keep the Python 3.10+ environment available to the host. For PyPI, use `python -m pip install --upgrade hongyan-mcp==2026.12.31.6` and replace `python3 install.py` below with `hongyan-install`. For source installs, first run `git clone https://github.com/zhangxun-ai/hongyan-mcp.git` followed by `cd hongyan-mcp`.
 
 Pick one command for your browser, substitute your client code and preview the plan. The IDs below match the respective stores. Check your actual extension ID for an unpacked build.
 
@@ -232,7 +232,9 @@ For diagnostics, use `hongyan doctor` to check registration or `hongyan status -
 
 ---
 
-## 29 MCP tools
+## 12 Core MCP Tools (Default Store-Aligned Public Catalog)
+
+> By default, `tools/list` exposes the **12 core multi-platform research tools and 5 workflow prompts** supported by the public Chrome/Edge Store extension. Set `HONGYAN_MCP_DEV_CLOUD=1` in development environments to opt in to the full 29-tool catalog.
 
 ### Core Multi-Platform Research (12 tools)
 
@@ -251,7 +253,9 @@ For diagnostics, use `hongyan doctor` to check registration or `hongyan status -
 | `hongyan_resume_task` | Continue the original task after verification or confirmation of a valid quote. |
 | `hongyan_task_status` | Check progress, saved work, failures and billing before retrying. |
 
-### Commercial Insights & Creator Sourcing (10 tools)
+### Optional Dev-Cloud Tools (17 tools, requires `HONGYAN_MCP_DEV_CLOUD=1` and dev extension)
+
+#### Commercial Insights & Creator Sourcing (10 tools)
 
 | Tool | Purpose |
 | --- | --- |
@@ -266,7 +270,7 @@ For diagnostics, use `hongyan doctor` to check registration or `hongyan status -
 | `hongyan_douyin_video_stats` | Retrieve Xingtu public total views and engagement rates for a Douyin video. |
 | `hongyan_save_commercial_creators` | Non-destructively write 1–10 vetted creators into the user's connected Feishu Bitable (`confirmWrite=true` after preview). |
 
-### WeChat Official Accounts & Channels (7 tools, cloud-backed)
+#### WeChat Official Accounts & Channels (7 tools, cloud-backed)
 
 | Tool | Purpose |
 | --- | --- |
@@ -332,7 +336,7 @@ Visit the [Hongyan MCP listing on Glama](https://glama.ai/mcp/servers/zhangxun-a
 python3 -m unittest discover -s tests -v
 
 # Test an existing wheel in a disposable environment
-python3 tests/check_wheel.py dist/hongyan_mcp-2026.12.29.10-py3-none-any.whl
+python3 tests/check_wheel.py dist/hongyan_mcp-2026.12.31.6-py3-none-any.whl
 
 # Smoke-test the stdio MCP server directly
 printf '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25"}}\n{"jsonrpc":"2.0","id":2,"method":"tools/list"}\n' | python3 mcp_server.py

@@ -452,7 +452,7 @@ def report_clients(summary, plans):
     summary["skills"] = list(dict.fromkeys(str(p) for _, skills, _ in active for p in skills))
     summary["preservedSkills"] = list(dict.fromkeys(str(p) for _, _, kept in active for p in kept))
     if summary["status"] == "configured":
-        summary["nextStep"] = "已回读用户级配置。重新加载客户端，在新对话通过 MCP 调用 hongyan_status 验证。"
+        summary["nextStep"] = "已回读用户级配置。回到「红研设置 → 自动化与设备 → AI Agent 连接」，若仍显示安装步骤，点「我装好了，重新检测」。连上后点「复制验证提示词」，发到当前 Agent 的新对话里，通过 MCP 调用 hongyan_status 验证。仅当找不到工具时，才按客户端提示重载红研连接。"
     elif warnings:
         summary["nextStep"] = "请按 clientResults 分别处理未完成的客户端，保留个人设置。"
     for warning in warnings:

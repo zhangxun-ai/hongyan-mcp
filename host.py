@@ -25,7 +25,7 @@ import time
 
 HOST_NAME = "com.hongyan.agent"
 PROTOCOL_VERSION = 1
-HELPER_VERSION = "2026.12.29.10"
+HELPER_VERSION = "2026.12.31.6"
 HELPER_CAPABILITIES = ("asrQuoteId", "xhsSessionShare", "selfUpdate", "asyncCancel", "orderedCancel", "clientDiagnostics")
 MANAGED_UPDATE_FILES = ("host.py", "cli.py", "mcp_server.py", "SKILL.md", "README.md")
 MAX_UPDATE_FILE_BYTES = 512 * 1024

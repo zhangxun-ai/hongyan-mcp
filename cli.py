@@ -12,6 +12,8 @@ from contextlib import contextmanager
 import csv
 from datetime import date, datetime, timedelta, timezone
 import hashlib
+import http.client
+import ipaddress
 import json
 import math
 import os
@@ -19,10 +21,11 @@ from pathlib import Path
 import re
 import secrets
 import socket
+import ssl
 import stat
 import sys
 import time
-from urllib.parse import parse_qs, urlencode, urlsplit
+from urllib.parse import parse_qs, urlencode, urljoin, urlsplit
 
 try:
     from host import CLIENT_NAMES, HELPER_VERSION, PROTOCOL_VERSION, default_runtime_dir, endpoint_paths, helper_diagnostics, parse_helper_version, send_line_json
@@ -43,7 +46,7 @@ RESEARCH_GOALS = {
             ("workIdentity", "作品编号与原帖", "当前页或指定作品"),
             ("content", "正文及任务要求的图页或口播", "原图、OCR 或带时间轴逐字稿，按实际覆盖核验"),
         ),
-        "已打开页优先用 current。仅补指定作品缺失的证据，使用 evidence 回查落盘内容。",
+        "已打开页优先用 hongyan_read_current_page（CLI: current）。仅补指定作品缺失的证据用 hongyan_enrich_works，使用 hongyan_evidence（CLI: evidence）回查落盘内容。",
     ),
     "content_search": (
         "supported",
@@ -52,7 +55,7 @@ RESEARCH_GOALS = {
             ("publicationDate", "帖子发布日期", "作品日期证据，以上海自然日判断"),
             ("rankingMetric", "排序所需互动指标", "公开指标，保留精确度与原榜位置"),
         ),
-        "从一个综合池开始。按任务条件筛选落盘样本，注明排序范围、原榜名次和数据缺口。",
+        "从一个综合池开始（hongyan_search_sample）。按任务条件用 hongyan_evidence 筛选落盘样本，注明排序范围、原榜名次和数据缺口。",
     ),
     "low_follower_benchmarks": (
         "conditional",
@@ -61,7 +64,7 @@ RESEARCH_GOALS = {
             ("followerCount", "观测时的精确粉丝数", "已加载的作者主页或作品证据，搜索卡片不足以核验"),
             ("authorHistory", "同一作者多篇作品表现", "已有公开作品样本，注明日期和有效分母"),
         ),
-        "优先核对已取得的作者证据。缺粉丝数或历史样本时说明缺口，避免为了凑数批量打开陌生主页。",
+        "先采样再对搜索 runDir 调 hongyan_evidence(followersBelow=...) 获取 missingFollowerAuthors；仅对必要候选逐位调 hongyan_author_overview，随后对原搜索 runDir 重跑 hongyan_evidence 自动联表（followerJoin），避免批量乱开陌生主页。",
     ),
     "comment_research": (
         "conditional",
@@ -86,7 +89,7 @@ RESEARCH_GOALS = {
             ("listedAt", "商品实际上架时间", "商品级数据，笔记发布日期不能替代"),
             ("dailySales", "同一商品的逐日新增销量", "可比的历史销量，笔记互动不能替代"),
         ),
-        "红研公开作品采集无法核验商品上架日及逐日销量。停止为这份榜单采集笔记。若用户已有商品级历史数据，可直接分析所提供的数据。",
+        "红研公开作品采集无法核验商品上架日及逐日销量，请停止用红研为这份榜单采集社媒笔记。若当前 Agent 具备联网搜索或其他公开商品数据工具，可协同核查公开信息；若用户已有商品级历史数据，可直接分析所提供的数据。",
     ),
 }
 PUBLICATION_TIME_ZONE_NAME = "Asia/Shanghai"
@@ -123,29 +126,74 @@ PLATFORM_ALIASES = {
     "tk": "tiktok",
     "tiktok": "tiktok",
 }
+PREFLIGHT_PLATFORM_ALIASES = {
+    **PLATFORM_ALIASES,
+    "wechat": "wechat",
+    "wx": "wechat",
+    "公众号": "wechat",
+    "微信公众号": "wechat",
+}
 LIBRARY_KINDS = ("monitor", "topics", "reports", "study", "vocab", "wechat")
 
 
-def normalize_platform(value):
+def normalize_platform(value, *, allow_wechat=False):
     raw = str(value or "").strip().lower()
-    hit = PLATFORM_ALIASES.get(raw)
+    table = PREFLIGHT_PLATFORM_ALIASES if allow_wechat else PLATFORM_ALIASES
+    hit = table.get(raw)
     if hit:
         return hit
+    if raw in ("wechat", "wx", "公众号", "微信公众号"):
+        raise BridgeError("INVALID_PLATFORM", "微信公众号不支持公域搜索或主页采样；请使用 hongyan_read_library(kind='wechat') 读取本机公众号库，或用 hongyan_enrich_works / hongyan_read_current_page 0 积分读取单篇 mp.weixin.qq.com 文章。")
     raise BridgeError("INVALID_PLATFORM", "平台仅支持 xhs、douyin、bilibili、youtube 或 tiktok")
 
 
 def research_preflight(goal, platform=None):
     if goal not in RESEARCH_GOALS:
         raise BridgeError("INVALID_INPUT", "请指定受支持的调研目标。")
+    norm_platform = normalize_platform(platform, allow_wechat=True) if platform is not None else None
+    if norm_platform == "wechat":
+        if goal in ("content_search", "low_follower_benchmarks", "product_sales_trend"):
+            return {
+                "ok": True, "action": "preflight", "goal": goal, "status": "unsupported", "platform": "wechat",
+                "requirements": [
+                    {"field": "localWechatLibrary", "label": "已收录的本机公众号目录或指定文章链接", "source": "hongyan_read_library(kind='wechat') 或单篇 mp.weixin.qq.com 链接"},
+                ],
+                "nextStep": "微信公众号不支持无目标公域关键词采样或低粉筛号。请改用 hongyan_read_library(kind='wechat') 查询本机已同步公众号与阅读/转发指标，或对指定文章链接调用 hongyan_enrich_works 0 积分直提全文。",
+                "platformRequests": 0,
+            }
+        return {
+            "ok": True, "action": "preflight", "goal": goal, "status": "conditional" if goal == "comment_research" else "supported", "platform": "wechat",
+            "requirements": [
+                {"field": "articleSource", "label": "公开公众号文章页或本机已收录记录", "source": "已打开的 mp.weixin.qq.com 文章页、链接或 hongyan_read_library(kind='wechat')"},
+            ],
+            "nextStep": "已打开文章用 hongyan_read_current_page，已知文章链接或 wx: 标识用 hongyan_enrich_works（0 积分提取干净 Markdown 全文并自动附带本机缓存指标与精选留言）。",
+            "platformRequests": 0,
+        }
     status, requirements, next_step = RESEARCH_GOALS[goal]
+    is_video_platform = norm_platform in ("douyin", "bilibili", "youtube", "tiktok")
+    reqs = [
+        {
+            "field": field,
+            "label": label.replace("帖子", "作品").replace("笔记", "作品") if is_video_platform else label,
+            "source": source.replace("笔记", "作品") if is_video_platform else source,
+        }
+        for field, label, source in requirements
+    ]
+    if is_video_platform:
+        next_step = next_step.replace("笔记", "作品")
+    if norm_platform == "bilibili" and goal == "comment_research":
+        next_step += " B 站已支持后台直接读取热门评论与楼中楼回复（如遇频控或需查看更多深层回复，可在可见标签页打开视频后再读取）。"
     return {
         "ok": True, "action": "preflight", "goal": goal, "status": status,
-        **({"platform": normalize_platform(platform)} if platform is not None else {}),
-        "requirements": [
-            {"field": field, "label": label, "source": source}
-            for field, label, source in requirements
-        ],
-        "nextStep": next_step, "platformRequests": 0,
+        **({"platform": norm_platform} if norm_platform is not None else {}),
+        "requirements": reqs,
+        "nextStep": next_step,
+        "collaborationGuidance": (
+            "红研专注六端社媒一手样本、评论与字幕（严禁命令行或外部浏览器直爬这六个平台）；"
+            "任务中超出社媒范围的官方法规政策、企业公开工商与司法公告、行业报告等公开信息，"
+            "请由当前 Agent 主动调用联网搜索、浏览器或其他工具协同补齐，与红研样本交叉整合后合并交付。"
+        ),
+        "platformRequests": 0,
     }
 
 
@@ -192,10 +240,13 @@ def _has_native_manifest():
 def _offline_bridge_hint():
     registered = _has_native_manifest()
     guard = "请勿由 Agent 自行通过系统命令启动浏览器或打开网页。"
+    settings = "请打开装有红研的浏览器，回到「红研设置 → 自动化与设备 → AI Agent 连接」，确认「连接桌面 AI」开关已开启。"
     if registered is False:
-        return "未在常用位置检测到红研连接助手注册信息。请用户在「红研设置 → AI Agent 连接」核对状态，尚未安装时下载并运行一键安装脚本，完成后重启当前 AI 客户端。" + guard
+        return ("未在常用位置检测到红研助手注册信息。" + settings +
+                "如果还没装助手，点「下载助手并复制安装提示词」，把安装包保存到「下载」文件夹。下载完成后，在桌面 AI 的新对话里粘贴安装提示词并发送。" + guard)
     prefix = "检测到助手注册信息" if registered else "暂时无法核对助手注册信息"
-    return prefix + "，当前未连上浏览器。请用户确认装有红研的浏览器窗口已打开，并在「红研设置 → AI Agent 连接」确认开关已开启。" + guard
+    return (prefix + "，当前未连上浏览器。" + settings +
+            "如果仍显示安装步骤，点「我装好了，重新检测」。无需重复安装。" + guard)
 
 
 def fallback_runs_dir(runtime_dir=None):
@@ -211,8 +262,8 @@ def validate_charge_options(payload, *, resume):
     if not confirm:
         return
     if (not isinstance(quote, str) or not quote.strip() or payload.get("retryFailed")
-            or not resume and (payload.get("transcript") is not True or payload.get("asrMode") == "local")):
-        raise BridgeError("INVALID_INPUT", "云端转录确认须同时提供原报价编号，不能与本地转录或补失败混用。")
+            or not resume and (payload.get("transcript") is not True or payload.get("asrMode") in ("local", "free_only"))):
+        raise BridgeError("INVALID_INPUT", "云端转录确认须同时提供原报价编号，不能与本地转录、仅免费字幕或补失败混用。")
 
 
 def _check_cancel(event):
@@ -542,9 +593,12 @@ def compact_work_entry(item):
     body = str(item.get("body") or item.get("desc") or "").strip().replace("\n", " ")
     duration = item.get("videoDurationSeconds") or item.get("audioDurationSeconds") or item.get("videoDuration") or item.get("durationSeconds")
     published_day, date_status = work_publication_date(item)
+    raw_title = str(item.get("title") or "")[:80]
     entry = {
         "noteKey": item.get("noteKey") or item.get("id") or "",
-        "title": str(item.get("title") or "")[:80],
+        "title": raw_title,
+        **({"titlePreview": body[:48]} if not raw_title and body else {}),
+        **({"searchTitle": str(item["searchTitle"])[:80]} if item.get("searchTitle") and item.get("searchTitle") != raw_title else {}),
         "authorName": item.get("authorName") or "",
         "authorId": item.get("authorId") or "",
         "authorUrl": item.get("authorUrl") or "",
@@ -598,7 +652,11 @@ def compact_work_entry(item):
 def build_dual_work_views(works, likes_limit=8, alt_limit=5):
     by_likes = sort_works_by_engagement(works, primary="likes")[:likes_limit]
     seen = {w.get("noteKey") or w.get("id") for w in by_likes}
-    remaining = [w for w in works if (w.get("noteKey") or w.get("id")) not in seen]
+    remaining = [
+        w for w in works
+        if (w.get("noteKey") or w.get("id")) not in seen
+        and (_numeric_metric(work_metric(w, "comments")) >= 0 or bool(work_publication_date(w)[0]))
+    ]
     by_comments_or_recent = sorted(
         remaining,
         key=lambda w: (
@@ -613,6 +671,18 @@ def build_dual_work_views(works, likes_limit=8, alt_limit=5):
         "topByLikes": [compact_work_entry(w) for w in by_likes],
         "topByCommentsOrRecent": [compact_work_entry(w) for w in by_comments_or_recent],
     }
+
+
+def _segment_ms_value(seg, ms_key, sec_key):
+    raw_ms = seg.get(ms_key)
+    if type(raw_ms) is int and raw_ms >= 0:
+        return raw_ms
+    if isinstance(raw_ms, float) and math.isfinite(raw_ms) and raw_ms >= 0:
+        return int(round(raw_ms))
+    raw_sec = seg.get(sec_key)
+    if isinstance(raw_sec, (int, float)) and not isinstance(raw_sec, bool) and math.isfinite(raw_sec) and raw_sec >= 0:
+        return int(round(float(raw_sec) * 1000))
+    return None
 
 
 def merge_transcript_paragraphs(segments, fallback_text="", target_chars=260, max_span_sec=60):
@@ -699,6 +769,8 @@ def comment_coverage(item):
     return {
         "requested": coverage.get("requested"),
         "retrieved": len(item.get("commentItems") or []),
+        **({"topLevelRetrieved": coverage["topLevelRetrieved"]} if isinstance(coverage.get("topLevelRetrieved"), int) else {}),
+        **({"repliesRetrieved": coverage["repliesRetrieved"]} if isinstance(coverage.get("repliesRetrieved"), int) else {}),
         "available": coverage.get("available", work_metric(item, "comments")),
         "reason": reason,
         "stopReason": coverage.get("stopReason"),
@@ -715,8 +787,17 @@ def describe_comments(coverage):
     if checkpoint.get("possiblyIncomplete"):
         interrupted = f" · 中断前已见 {checkpoint.get('seen', '未知')} · 最后确认 {checkpoint.get('saved', '未知')} · 尾部可能未传回"
     requested = coverage["requested"]
-    head = (f"当前页已加载 {coverage['retrieved']}" if coverage.get("source") == "loaded_page" and not requested
-            else f"请求 {requested if requested is not None else '未知'} · 实取 {coverage['retrieved']}")
+    if coverage.get("source") == "local_cache" and not requested:
+        top_n = coverage.get("topLevelRetrieved")
+        rep_n = coverage.get("repliesRetrieved")
+        if isinstance(top_n, int):
+            head = f"未主动增采评论，已自动复用本机样本 {top_n} 条主评" + (f"（含 {rep_n} 条回复）" if isinstance(rep_n, int) and rep_n > 0 else "")
+        else:
+            head = f"未主动增采评论，已自动复用本机样本 {coverage['retrieved']} 条"
+    elif coverage.get("source") == "loaded_page" and not requested:
+        head = f"当前页已加载 {coverage['retrieved']}"
+    else:
+        head = f"请求 {requested if requested is not None else '未知'} · 实取 {coverage['retrieved']}"
     return (
         head + f" · 平台显示 {metric_text(coverage['available']) or '未知'}"
         + (f" · {coverage['reason'] or coverage['stopReason']}" if coverage['reason'] or coverage['stopReason'] else "")
@@ -770,11 +851,21 @@ def _needs_image_ocr_hint(title, body, total_images):
     return bool(total_images >= 4 and _SLIDE_DECK_CUE_RE.search(f"{title} {body}"))
 
 
+def _display_work_title(item, max_len=36):
+    raw = str(item.get("title") or "").strip()
+    if raw:
+        return raw[:max_len]
+    body_first = " ".join(str(item.get("body") or item.get("desc") or "").split())
+    if body_first:
+        return (body_first[:max_len] + "…") if len(body_first) > max_len else body_first
+    return "未命名"
+
+
 def detect_work_gaps(works):
     gaps = []
     for item in works:
         key = item.get("noteKey") or item.get("id") or ""
-        title = (item.get("title") or "未命名")[:30]
+        title = _display_work_title(item, 30)
         _, date_status = work_publication_date(item)
         if date_status in ("date_conflict", "future"):
             gaps.append({"noteKey": key, "kind": date_status, "detail": f"《{title}》{work_publication_text(item)}，请核对作品明细。"})
@@ -786,18 +877,20 @@ def detect_work_gaps(works):
                 gaps.append({"noteKey": key, "kind": "image_evidence_incomplete",
                              "detail": f"《{title}》已保存 {images['saved']}/{images['total'] or '未知'} 页 · {reason}"})
         elif images and images["total"]:
-            is_image_heavy = is_xhs_work(item) and _needs_image_ocr_hint(item.get("title") or "", body, images["total"])
-            ocr_hint = "；核心信息可能在配图中，需提取简历、清单或长图文字时请补调 hongyan_enrich_works 传 ocr=true" if is_image_heavy else ""
-            gaps.append({"noteKey": key, "kind": "image_only_note" if len(body) < 20 else "image_pages_unread",
-                         "detail": f"《{title}》已知 {images['total']} 张配图均未读，图中内容尚未核对{ocr_hint}"})
+            if not (item.get("platform") == "wechat" and len(body) >= 200):
+                is_image_heavy = is_xhs_work(item) and _needs_image_ocr_hint(item.get("title") or "", body, images["total"])
+                ocr_hint = "；核心信息可能在配图中，需提取简历、清单或长图文字时请补调 hongyan_enrich_works 传 ocr=true" if is_image_heavy else ""
+                gaps.append({"noteKey": key, "kind": "image_only_note" if len(body) < 20 else "image_pages_unread",
+                             "detail": f"《{title}》已知 {images['total']} 张配图均未读，图中内容尚未核对{ocr_hint}"})
         coverage = comment_coverage(item)
         if coverage:
             retrieved = coverage["retrieved"]
             total = _numeric_metric(coverage["available"])
             requested = coverage["requested"]
             stop = coverage["stopReason"]
+            is_local_cache_reuse = coverage.get("source") == "local_cache" and requested in (None, 0)
             background = "后台" in (coverage["reason"] or "") or stop == "visibility_required"
-            satisfied = isinstance(requested, int) and requested > 0 and retrieved >= requested
+            satisfied = is_local_cache_reuse or (isinstance(requested, int) and requested > 0 and retrieved >= requested)
             if not satisfied and (requested not in (None, 0) or background or retrieved > 0) and (
                 background or total > retrieved or (requested is not None and retrieved < requested and total < 0 and stop not in ("end_reached", "platform_zero"))
             ):
@@ -861,13 +954,22 @@ def comment_author_url(platform, comment):
     return ""
 
 
-def format_comment(index, comment, positions, shown_positions, platform=""):
-    author = comment.get("authorName") or comment.get("author") or comment.get("userName") or "匿名"
-    tags = ["[作者]"] if is_author_comment(comment) else []
+def _comment_is_creator(comment, work_author_id):
+    # Older archives can contain full reader profiles. Apply the extension's
+    # outbound rule without rewriting the original evidence.
+    return is_author_comment(comment) and not (
+        work_author_id and comment.get("authorId") and comment["authorId"] != work_author_id
+    )
+
+
+def format_comment(index, comment, positions, shown_positions, platform="", work_author_id=None):
+    creator = _comment_is_creator(comment, work_author_id)
+    author = (comment.get("authorName") or comment.get("author") or comment.get("userName")) if creator else None
+    tags = ["[作者]"] if creator else []
     if comment.get("isPinned"):
         tags.append("[置顶]")
     meta = []
-    if profile_url := comment_author_url(platform, comment):
+    if creator and (profile_url := comment_author_url(platform, comment)):
         meta.append(f"[主页]({profile_url})")
     for key, label in (("id", "评论 ID"), ("publishedAt", "时间")):
         if comment.get(key):
@@ -889,13 +991,19 @@ def format_comment(index, comment, positions, shown_positions, platform=""):
     if likes:
         meta.append(f"{likes} 赞")
     text = " ".join(str(comment.get("text") or comment.get("content") or "").split())
+    if not text:
+        text = "[图片或表情评论]"
     context = " ".join(str(comment.get("context") or "").split())
     suffix = "（" + " · ".join(meta) + "）" if meta else ""
-    line = f"- 样本 #{index} {' '.join(tags)} **{author}**{suffix}：{text}"
+    role_raw = str(comment.get("role") or "").strip()
+    speaker = author if author else (
+        "[平台AI]" if role_raw.upper() == "AI" else f"[{role_raw}]" if role_raw in ("读者", "作者") else "[读者]"
+    )
+    line = f"- 样本 #{index} {' '.join(tags)} **{speaker}**{suffix}：{text}"
     return line + (f" · 上下文：{context}" if context else "")
 
 
-def comment_lines(comments, limit=None, selection=None, platform=""):
+def comment_lines(comments, limit=None, selection=None, platform="", work_author_id=None):
     indexed = list(enumerate(comments, 1))
     positions = {str(c["id"]): i for i, c in indexed if c.get("id")}
     chosen = None
@@ -915,7 +1023,7 @@ def comment_lines(comments, limit=None, selection=None, platform=""):
         else:
             chosen = indexed
     shown_positions = {i for i, _ in chosen}
-    return [format_comment(i, comment, positions, shown_positions, platform=platform) for i, comment in chosen]
+    return [format_comment(i, comment, positions, shown_positions, platform=platform, work_author_id=work_author_id) for i, comment in chosen]
 
 
 def describe_asr(asr):
@@ -989,7 +1097,7 @@ def work_link_markdown(item):
     return link + recovery
 
 
-def _digest_preview(digest, sections, gaps, limit=3600):
+def _digest_preview(digest, sections, gaps, limit=2800):
     text = digest.strip()
     if len(text) <= limit:
         return {"digestPreview": text}
@@ -998,7 +1106,7 @@ def _digest_preview(digest, sections, gaps, limit=3600):
     shown = min(len(sections), 10)
     notice = (f"…（已截断，预览 {shown}/{len(sections)} 篇，信息缺口 {len(gaps)} 项。"
               "完整内容见 files.digestMd，需要原文时用 hongyan_evidence 按作品分节读取。）")
-    budget = (limit - len(notice) - 2 * shown) // shown
+    budget = max(120, (limit - len(notice) - 2 * shown) // max(1, shown))
     output = []
     for idx, (key, title, author, link, body) in enumerate(sections[:shown], 1):
         header = f"## {idx}. {title[:80]}\n- 作者：{author[:60]} · {key[:64]}"
@@ -1006,11 +1114,15 @@ def _digest_preview(digest, sections, gaps, limit=3600):
             header += link
         else:
             header += " · 链接见完整摘要"
-        available = budget - len(header) - 1
+        available = max(24, budget - len(header) - 1)
         if len(body) > available:
             body = body[:available - 1].rstrip() + "…"
         output.append(header + "\n" + body)
-    return {"digestPreview": "\n\n".join([*output, notice]), "digestTruncated": True}
+    return {
+        "digestPreview": "\n\n".join([*output, notice]),
+        "digestTruncated": True,
+        "digestReadHint": "完整正文、逐字稿与评论已落盘至 runDir，请按需调用 hongyan_evidence(runDir=..., noteKey=..., section=...) 分节读取，切勿降低 limit 重复采集。",
+    }
 
 
 def render_digest_markdown(action, data, works, gaps, receipt, preview=None):
@@ -1031,7 +1143,7 @@ def render_digest_markdown(action, data, works, gaps, receipt, preview=None):
     lines.append("")
     for idx, item in enumerate(works, 1):
         key = item.get("noteKey") or item.get("id") or ""
-        title = item.get("title") or "未命名作品"
+        title = item.get("title") or (_display_work_title(item, 36) + "（无标题正文帖）" if (item.get("body") or item.get("desc")) else "未命名作品")
         pub = work_publication_text(item)
         likes = metric_text(work_metric(item, "likes")) or "未知"
         collects = metric_text(work_metric(item, "collects")) or "未知"
@@ -1054,15 +1166,20 @@ def render_digest_markdown(action, data, works, gaps, receipt, preview=None):
             shares_txt = metric_text(work_metric(item, "shares"))
             if shares_txt:
                 stats += f" · 转 {shares_txt}"
-            wx_sr = (item.get("wechatMeta") or {}).get("shareRate") if isinstance(item.get("wechatMeta"), dict) else None
+            wx_meta_d = item.get("wechatMeta") if isinstance(item.get("wechatMeta"), dict) else {}
+            wx_sr = wx_meta_d.get("shareRate")
             if wx_sr is not None:
-                stats += f" · 转发率 {wx_sr}%"
+                is_sr_upper = bool(wx_meta_d.get("shareRateIsUpperBound") or metric_precision(work_metric(item, "views")) == "lowerBound")
+                stats += f" · 转发率 ≤{wx_sr}%（10万+显读上界）" if is_sr_upper else f" · 转发率 {wx_sr}%"
         lines.append(f"- 标识：`{key}` · {stats}")
         content_start = len(lines)
         chapters = item.get("chapters") if isinstance(item.get("chapters"), list) else []
         if chapters:
-            ch_summary = " / ".join(f"[{c.get('timeLabel') or '00:00'}] {c.get('title')}" for c in chapters[:16] if c.get("title"))
+            titled_chapters = [c for c in chapters if c.get("title")]
+            ch_summary = " / ".join(f"[{c.get('timeLabel') or '00:00'}] {c.get('title')}" for c in titled_chapters[:16])
             if ch_summary:
+                if len(titled_chapters) > 16:
+                    ch_summary += f" …（共 {len(titled_chapters)} 章，其余 {len(titled_chapters) - 16} 章可调 hongyan_evidence(noteKey=\"{key}\", section=\"chapters\") 查看）"
                 lines.extend(["", f"**章节时间轴**：{ch_summary}"])
         body = str(item.get("body") or item.get("desc") or "").strip()
         if body:
@@ -1088,7 +1205,8 @@ def render_digest_markdown(action, data, works, gaps, receipt, preview=None):
         if coverage:
             lines.extend(["", "**评论覆盖**：" + describe_comments(coverage)])
         if comment_items:
-            shown = comment_lines(comment_items, limit=20, selection=(item.get("commentEvidence") or {}).get("selection"), platform=item.get("platform", ""))
+            shown = comment_lines(comment_items, limit=20, selection=(item.get("commentEvidence") or {}).get("selection"),
+                                  platform=item.get("platform", ""), work_author_id=item.get("authorId"))
             if shown:
                 lines.extend(["", f"**评论摘录（显示 {len(shown)} / 实取 {len(comment_items)} 条，编号对应完整样本）**：", *shown])
             else:
@@ -1191,7 +1309,8 @@ def render_work_markdown(item):
     wx_meta = item.get("wechatMeta") if isinstance(item.get("wechatMeta"), dict) else None
     if wx_meta:
         if wx_meta.get("shareRate") is not None:
-            metric_parts.append(f"转发率 {wx_meta['shareRate']}%")
+            is_sr_upper = bool(wx_meta.get("shareRateIsUpperBound") or metric_precision(metrics.get("views")) == "lowerBound")
+            metric_parts.append(f"转发率 ≤{wx_meta['shareRate']}%（10万+显读上界）" if is_sr_upper else f"转发率 {wx_meta['shareRate']}%")
         if wx_meta.get("zaikanNum") is not None:
             metric_parts.append(f"在看 {wx_meta['zaikanNum']}")
         if wx_meta.get("commentId"):
@@ -1252,7 +1371,7 @@ def render_work_markdown(item):
         lines.extend(["## 评论覆盖", "", describe_comments(coverage), ""])
     comments = item.get("commentItems") or []
     if comments:
-        lines.extend([f"## 评论样本（实取 {len(comments)} 条）", "", *comment_lines(comments, platform=item.get("platform", "")), ""])
+        lines.extend([f"## 评论样本（实取 {len(comments)} 条）", "", *comment_lines(comments, platform=item.get("platform", ""), work_author_id=item.get("authorId")), ""])
     return "\n".join(lines)
 
 
@@ -1426,6 +1545,10 @@ def _page_url(url):
         if len(parts) != 1 or not re.fullmatch(r"[1-9][0-9]{0,8}", parts[0]):
             return ""
         params = "p=" + parts[0]
+    elif url.hostname in _XHS_HOSTS and url.path in ("/search_result", "/search_result/") and "keyword" in query:
+        kw = (query.get("keyword") or [""])[0].strip()[:160]
+        if kw:
+            params = urlencode({"keyword": kw})
     return url._replace(query=params, fragment="").geturl()
 
 
@@ -1660,7 +1783,8 @@ def persist_run(action, slug, data, receipt, out_dir=None, runtime_dir=None):
         with _new_result_file(anchor, path) as output:
             output.write(text)
 
-    works = data.get("works") if isinstance(data.get("works"), list) else []
+    has_works_list = isinstance(data.get("works"), list)
+    works = data.get("works") if has_works_list else []
     if works:
         if action == "author_overview":
             _attach_profile_followers(works, data.get("profile"))
@@ -1700,6 +1824,10 @@ def persist_run(action, slug, data, receipt, out_dir=None, runtime_dir=None):
             digest = render_digest_markdown(action, data, digest_works, gaps, receipt, preview if inline else None)
             write_text(digest_path, digest + "\n")
             files["digestMd"] = str(digest_path)
+    elif has_works_list and receipt.get("ok"):
+        works_json = base / "works.json"
+        write_text(works_json, "[]\n")
+        files["worksJson"] = str(works_json)
 
     suggestions = data.get("suggestions") if isinstance(data.get("suggestions"), list) else None
     if suggestions is not None:
@@ -2019,7 +2147,8 @@ def xhs_report_fields(work):
         if search:
             parts.append(f"[按标题搜索]({search})")
         if fallback and fallback != search:
-            parts.append(f"[作者主页]({fallback})")
+            fallback_label = "作者主页" if "/user/profile/" in fallback else "按标题与作者搜索"
+            parts.append(f"[{fallback_label}]({fallback})")
         if parts:
             fields["fallbackMarkdown"] = " · ".join(parts)
     if work.get("sourceIssue"):
@@ -2202,7 +2331,47 @@ def list_recent_runs(limit=10, runtime_dir=None, *, digest_only=False):
     return [{k: v for k, v in item.items() if k != "mtime"} for item in entries[:max(1, min(50, int(limit or 10)))]]
 
 
+def _resolve_run_ref(run, runtime_dir):
+    """Resolve a bare runId, taskId (e.g. enrich-...), or folder basename within authorized result roots."""
+    raw = str(run or "").strip()
+    if not raw or "/" in raw or "\\" in raw or raw in (".", ".."):
+        return None
+    if not re.fullmatch(r"[A-Za-z0-9._-]{8,160}", raw):
+        return None
+    matched = []
+    seen = set()
+    for anchor, root in _result_roots(runtime_dir):
+        if root in seen:
+            continue
+        seen.add(root)
+        try:
+            with _result_dir(anchor, root) as directory:
+                children = os.listdir(root if directory is None else directory)
+        except (OSError, ValueError):
+            continue
+        for name in children:
+            child = root / name
+            try:
+                with _result_dir(anchor, child) as directory:
+                    text, mtime = _read_result_file(child, directory, "manifest.json")
+                manifest = json.loads(text)
+            except (OSError, ValueError, OverflowError, RecursionError):
+                continue
+            if not isinstance(manifest, dict):
+                continue
+            if name == raw or str(manifest.get("runId") or "") == raw or str(manifest.get("taskId") or "") == raw:
+                matched.append((mtime, child, anchor))
+    if not matched:
+        return None
+    matched.sort(key=lambda item: item[0], reverse=True)
+    _, folder, anchor = matched[0]
+    return folder, anchor, True
+
+
 def _evidence_location(run, workspace_only, runtime_dir):
+    resolved = _resolve_run_ref(run, runtime_dir)
+    if resolved is not None:
+        return resolved
     folder = Path(os.path.abspath(Path(run).expanduser()))
     workspace = Path.cwd()
     fallback = fallback_runs_dir(runtime_dir)
@@ -2216,7 +2385,11 @@ def _evidence_location(run, workspace_only, runtime_dir):
             for ancestor in (folder, *folder.parents):
                 if ancestor.resolve() == allowed:
                     return allowed / folder.relative_to(ancestor), anchor, ancestor != folder
-        raise BridgeError("RUN_OUTSIDE_WORKSPACE", "MCP 只能读当前工作区或红研本地缓存目录中的落盘结果。")
+        raise BridgeError(
+            "RUN_OUTSIDE_WORKSPACE",
+            "MCP 只能读取当前工作区或红研本地缓存目录中的落盘结果。",
+            {"hint": "请传入本次工具调用返回的完整绝对路径 runDir（或读取 hongyan://runs/recent 资源查看最近可用目录）。"},
+        )
     parent = folder.parent.resolve(strict=True)
     return parent / folder.name, parent, True
 
@@ -2227,59 +2400,128 @@ def _load_work_run(run, workspace_only, runtime_dir):
         folder, anchor, allow_siblings = _evidence_location(run, workspace_only, runtime_dir)
         with _result_dir(anchor, folder) as directory:
             manifest = json.loads(_read_result_file(folder, directory, "manifest.json")[0])
-            if (not isinstance(manifest, dict) or not manifest.get("runId") or not isinstance(manifest.get("files"), dict)
-                    or not manifest["files"].get("worksJson") or not manifest.get("action")):
-                raise BridgeError("RUN_NOT_READABLE", "未找到已完成的红研落盘回执。")
+            if not isinstance(manifest, dict) or not manifest.get("runId") or not manifest.get("action") or not isinstance(manifest.get("files"), dict):
+                raise BridgeError("RUN_NOT_READABLE", "未找到有效的红研落盘回执清单（manifest.json）。")
+            if not manifest["files"].get("worksJson"):
+                act = manifest.get("action")
+                if act in ("library_read", "library_save_topic", "keyword_suggest"):
+                    raise BridgeError(
+                        "RUN_NOT_READABLE",
+                        f"该目录是 {act} 的回执，不含单篇作品证据（works.json），无需也不能用 hongyan_evidence 读取。",
+                        {"reason": "unsupported_run_action", "runAction": act,
+                         "hint": "library_read 的记录已在原工具 itemsPreview 中返回，翻页请用 hongyan_read_library(cursor=nextCursor) 或传 id 查看单条详情。"},
+                    )
+                raise BridgeError(
+                    "RUN_NOT_READABLE",
+                    f"该次 {act} 回执未产出可读作品清单（可能采集失败或无作品返回）。",
+                    {"reason": "no_works_json"},
+                )
             works = json.loads(_read_result_file(folder, directory, "works.json")[0])
         if not isinstance(works, list) or not all(isinstance(work, dict) for work in works):
             raise BridgeError("RUN_NOT_READABLE", "红研作品清单格式无效。")
+    except BridgeError:
+        raise
+    except FileNotFoundError:
+        raise BridgeError(
+            "RUN_NOT_READABLE",
+            "指定的红研落盘目录或回执文件不存在，请核对 runDir 路径。",
+            {"reason": "dir_not_found", "hint": "请使用采集工具返回的完整 runDir 路径，或读取 hongyan://runs/recent 查看最近完成的记录。"},
+        ) from None
     except (OSError, RuntimeError, ValueError, TypeError, OverflowError):
-        raise BridgeError("RUN_NOT_READABLE", "无法读取红研结果，请提供已完成的红研落盘目录。") from None
+        raise BridgeError("RUN_NOT_READABLE", "无法读取红研结果，请提供已完成的红研作品采集落盘目录。") from None
     return folder, anchor, allow_siblings, manifest, works
 
 
-def read_run_evidence(run, *, note_key=None, section="works", page=None, at_ms=None,
-                      comment_id=None, contains=None, start_date=None, end_date=None,
-                      followers_below=None, allow_approximate_bounds=False, require_source=False, rank_by=None,
-                      offset=0, limit=10, workspace_only=False, runtime_dir=None):
-    folder, anchor, allow_siblings, manifest, works = _load_work_run(run, workspace_only, runtime_dir)
-
+def _validate_evidence_params(*, note_key, section, page, at_ms, comment_id, start_date, end_date,
+                              followers_below, allow_approximate_bounds, require_source, rank_by, offset, limit):
+    if section not in ("works", "body", "chapters", "images", "transcript", "comments"):
+        raise BridgeError("INVALID_EVIDENCE_QUERY", "section 仅支持 works、body、chapters、images、transcript 或 comments。")
     if page is not None and section != "images" or at_ms is not None and section != "transcript" or comment_id is not None and section != "comments":
-        raise BridgeError("INVALID_EVIDENCE_QUERY", "页码、时间点和评论编号必须与读取栏目对应。")
-    if section != "works" and not note_key:
-        raise BridgeError("INVALID_EVIDENCE_QUERY", "读正文、图页、口播或评论时请指定作品编号。")
+        raise BridgeError("INVALID_EVIDENCE_QUERY", "page（仅 images）、atMs（仅 transcript）和 commentId（仅 comments）必须与读取的 section 栏目对应。")
     if section != "works" and (start_date or end_date or followers_below is not None or allow_approximate_bounds or require_source or rank_by):
-        raise BridgeError("INVALID_EVIDENCE_QUERY", "日期、粉丝阈值、来源核对和排序用于作品清单。")
+        raise BridgeError("INVALID_EVIDENCE_QUERY", "日期（fromDate/throughDate）、粉丝阈值（followersBelow）、来源核对（requireSource）和排序（rankBy）仅用于 section='works'。")
     if rank_by is not None and rank_by not in RANKABLE_WORK_METRICS:
         raise BridgeError("INVALID_EVIDENCE_QUERY", "只能对已保存的公开作品指标排序。")
     if (page is not None and (type(page) is not int or page < 1)
             or at_ms is not None and (type(at_ms) is not int or at_ms < 0)
             or not 0 <= offset or not 1 <= limit <= 50
             or followers_below is not None and followers_below < 1):
-        raise BridgeError("INVALID_EVIDENCE_QUERY", "页码、时间点、粉丝阈值或分页参数不合范围。")
+        raise BridgeError("INVALID_EVIDENCE_QUERY", "page、atMs、followersBelow 或 offset/limit 分页参数超出允许范围。")
     for value in (start_date, end_date):
         if value and (not re.fullmatch(r"\d{4}-\d{2}-\d{2}", value) or publication_day(value) != value):
             raise BridgeError("INVALID_EVIDENCE_QUERY", "日期必须为有效的 YYYY-MM-DD。")
     if start_date and end_date and start_date > end_date:
         raise BridgeError("INVALID_EVIDENCE_QUERY", "起始日期不能晚于截止日期。")
 
+
+def _split_contains_terms(contains):
+    raw = str(contains or "").strip()
+    if not raw:
+        return []
+    parts = [part.strip() for part in raw.split("|") if part.strip()]
+    return parts if parts else [raw]
+
+
+def read_run_evidence(run, *, note_key=None, section="works", page=None, at_ms=None,
+                      comment_id=None, contains=None, start_date=None, end_date=None,
+                      followers_below=None, allow_approximate_bounds=False, require_source=False, rank_by=None,
+                      offset=0, limit=10, workspace_only=False, runtime_dir=None):
+    _validate_evidence_params(
+        note_key=note_key, section=section, page=page, at_ms=at_ms, comment_id=comment_id,
+        start_date=start_date, end_date=end_date, followers_below=followers_below,
+        allow_approximate_bounds=allow_approximate_bounds, require_source=require_source,
+        rank_by=rank_by, offset=offset, limit=limit,
+    )
+    if section != "works" and not note_key:
+        sample_hint = "请先用 section='works' 查看该目录下的作品清单获取 noteKey。"
+        try:
+            _, _, _, _, candidate_works = _load_work_run(run, workspace_only, runtime_dir)
+            if candidate_works:
+                avail = [f"{w.get('noteKey')}（{_display_work_title(w, 20)}）" for w in candidate_works[:5] if w.get("noteKey")]
+                if avail:
+                    sample_hint = "当前目录可选 noteKey 示例：" + "、".join(avail)
+        except (BridgeError, OSError):
+            pass
+        raise BridgeError(
+            "INVALID_EVIDENCE_QUERY",
+            f"读取 section='{section}'（正文/章节/图页/逐字稿/评论）时必须指定 noteKey 参数。",
+            {"field": "noteKey", "hint": sample_hint},
+        )
+    folder, anchor, allow_siblings, manifest, works = _load_work_run(run, workspace_only, runtime_dir)
+
     wanted = [work for work in works if not note_key or work.get("noteKey") == note_key]
     if note_key and len(wanted) != 1:
         raise BridgeError("WORK_NOT_FOUND", "本次结果无法唯一核对指定作品。")
     result = {"ok": True, "status": "complete", "runId": manifest["runId"], "section": section,
               "platformRequests": 0}
-    query = (contains or "").strip().casefold()
+    terms = _split_contains_terms(contains)
+    terms_lower = [term.casefold() for term in terms]
+    query = bool(terms_lower)
 
     def matches(text):
-        return not query or query in str(text or "").casefold()
+        if not terms_lower:
+            return True
+        haystack = str(text or "").casefold()
+        return any(term in haystack for term in terms_lower)
 
     if section == "works":
         qualified, unknown, outside, text_filtered = [], 0, 0, 0
         approx_followers_skipped = 0
+        excluded_approx_ranking = []
         missing_evidence = Counter()
         joined_runs, joined_works = set(), 0
         unverified_authors = {}
         known_followers = sibling_author_followers(folder, anchor) if allow_siblings and followers_below is not None else {}
+        def _conservative_rank_value(m):
+            prec = metric_precision(m)
+            if prec == "exact":
+                return metric_value(m)
+            if prec == "lowerBound":
+                return metric_value(m)
+            if prec == "approximate":
+                bounds = _approximate_bounds(m)
+                return bounds[0] if bounds is not None else _numeric_metric(m)
+            return -1
         for work in wanted:
             if not matches(" ".join(str(work.get(key) or "") for key in ("title", "authorName", "body", "desc"))):
                 text_filtered += 1
@@ -2340,19 +2582,32 @@ def read_run_evidence(run, *, note_key=None, section="works", page=None, at_ms=N
                 missing.append(followers_missing_key)
             if require_source and not has_matching_work_source(work):
                 missing.append("matchingWorkSource")
-            if rank_by and metric_precision(work_metric(work, rank_by)) != "exact":
-                missing.append("exactRankingMetric")
+            if rank_by:
+                rm = work_metric(work, rank_by)
+                rm_prec = metric_precision(rm)
+                if rm_prec != "exact":
+                    if allow_approximate_bounds and rm_prec in ("approximate", "lowerBound") and _conservative_rank_value(rm) >= 0:
+                        pass
+                    else:
+                        if rm_prec in ("approximate", "lowerBound"):
+                            excluded_approx_ranking.append((_conservative_rank_value(rm), work, metric_text(rm)))
+                        missing.append("exactRankingMetric")
             if missing:
                 unknown += 1
                 missing_evidence.update(missing)
                 continue
             qualified.append(work)
         if rank_by:
-            qualified.sort(key=lambda work: metric_value(work_metric(work, rank_by)), reverse=True)
+            if allow_approximate_bounds:
+                qualified.sort(key=lambda work: (_conservative_rank_value(work_metric(work, rank_by)), metric_precision(work_metric(work, rank_by)) == "exact"), reverse=True)
+            else:
+                qualified.sort(key=lambda work: metric_value(work_metric(work, rank_by)), reverse=True)
         rows = [compact_work_entry(work) for work in qualified]
         result["filterCoverage"] = {"candidates": len(wanted), "matched": len(rows), "unknown": unknown,
                                     "outside": outside, "textFiltered": text_filtered}
         result["scope"] = "saved_sample"
+        if not wanted:
+            result.setdefault("hint", "该次采集回执中的作品数为 0（workCount: 0），暂无可筛选的作品记录。")
         if allow_approximate_bounds and followers_below is not None:
             result["followerPrecisionPolicy"] = "exact_or_conservative_approximate_bound"
         if missing_evidence:
@@ -2373,16 +2628,48 @@ def read_run_evidence(run, *, note_key=None, section="works", page=None, at_ms=N
             )
             result["hint"] = approx_hint + (" " + result["hint"] if result.get("hint") else "")
         if rank_by:
-            result["ranking"] = {"metric": rank_by, "precision": "exact", "direction": "descending"}
+            used_approx_rank = allow_approximate_bounds and any(metric_precision(work_metric(w, rank_by)) != "exact" for w in qualified)
+            result["ranking"] = {
+                "metric": rank_by,
+                "precision": "exact_or_conservative_lower_bound" if used_approx_rank else "exact",
+                "direction": "descending",
+            }
+            if excluded_approx_ranking and not allow_approximate_bounds:
+                excluded_approx_ranking.sort(key=lambda item: item[0], reverse=True)
+                top_exact_val = metric_value(work_metric(qualified[0], rank_by)) if qualified else -1
+                result["approxRankedOutCount"] = len(excluded_approx_ranking)
+                result["excludedApproximatePreview"] = [
+                    {"noteKey": w.get("noteKey") or w.get("id") or "", "title": w.get("title") or "", rank_by: disp}
+                    for _, w, disp in excluded_approx_ranking[:5]
+                ]
+                if excluded_approx_ranking[0][0] > top_exact_val:
+                    top_disp = excluded_approx_ranking[0][2]
+                    rank_warn = (
+                        f"注意：另有 {len(excluded_approx_ranking)} 篇高量级作品的 {rank_by} 为平台破万约数或下限（最高如 {top_disp}），"
+                        "因默认 rankBy 仅排列 exact 精确值而未纳入本表，请勿将本表榜首误判为全样本最高值！"
+                        "如需将破万约数/下限按保守数值下界一并纳入排序，请传 allowApproximateBounds=true。"
+                    )
+                    result["warning"] = rank_warn
+                    result["hint"] = rank_warn + (" " + result["hint"] if result.get("hint") else "")
     else:
         work = wanted[0]
-        result["work"] = compact_work_entry(work)
+        compact_work = compact_work_entry(work)
+        if section == "body" and offset > 0:
+            result["work"] = {k: compact_work[k] for k in ("platform", "noteKey", "title", "authorName") if k in compact_work}
+        else:
+            result["work"] = compact_work
         if section == "body":
             body = str(work.get("body") or "")
             if query:
-                text = str(contains).strip()
-                positions = [(max(0, match.start()-160), min(len(body), match.end()+160))
-                             for match in re.finditer(re.escape(text), body, re.IGNORECASE)]
+                pattern = "|".join(re.escape(term) for term in terms)
+                raw_positions = [(max(0, match.start()-160), min(len(body), match.end()+160))
+                                 for match in re.finditer(pattern, body, re.IGNORECASE)]
+                positions = []
+                for start, end in raw_positions:
+                    if positions and start <= positions[-1][1]:
+                        positions[-1] = (positions[-1][0], max(positions[-1][1], end))
+                    else:
+                        positions.append((start, end))
             else:
                 positions = []
                 pos = 0
@@ -2401,6 +2688,26 @@ def read_run_evidence(run, *, note_key=None, section="works", page=None, at_ms=N
                     positions.append((pos, end))
                     pos = end
             rows = [{"startChar": start, "endChar": end, "text": body[start:end]} for start, end in positions]
+        elif section == "chapters":
+            chapters = work.get("chapters") if isinstance(work.get("chapters"), list) else []
+            rows = []
+            for idx, ch in enumerate(chapters, 1):
+                if not isinstance(ch, dict):
+                    continue
+                ch_title = str(ch.get("title") or "").strip()
+                if not matches(ch_title):
+                    continue
+                s_ms = _segment_ms_value(ch, "startMs", "startSeconds")
+                if s_ms is None:
+                    s_ms = _segment_ms_value(ch, "startMs", "startSec")
+                if s_ms is None:
+                    s_ms = _segment_ms_value(ch, "startMs", "start")
+                rows.append({
+                    "index": idx,
+                    "timeLabel": str(ch.get("timeLabel") or ""),
+                    "startMs": s_ms,
+                    "title": ch_title,
+                })
         elif section == "images":
             captured = work.get("imageEvidence") or {}
             result["coverage"] = {key: captured[key] for key in ("status", "total", "code", "ocr") if key in captured}
@@ -2429,14 +2736,28 @@ def read_run_evidence(run, *, note_key=None, section="works", page=None, at_ms=N
         elif section == "transcript":
             transcript = work.get("transcript") or {}
             segments = transcript.get("segments") or []
-            rows = [{"startMs": seg.get("startMs"), "endMs": seg.get("endMs"), "text": str(seg.get("text") or "")}
-                    for seg in segments if matches(seg.get("text")) and (at_ms is None
-                    or type(seg.get("startMs")) is int and type(seg.get("endMs")) is int
-                    and seg["startMs"] <= at_ms < seg["endMs"])]
+            norm_segments = [
+                (_segment_ms_value(seg, "startMs", "start"), _segment_ms_value(seg, "endMs", "end"), str(seg.get("text") or ""))
+                for seg in segments
+            ]
+            has_timing = any(s_ms is not None for s_ms, _, _ in norm_segments)
+            rows = [
+                {"startMs": s_ms, "endMs": e_ms, "text": txt}
+                for s_ms, e_ms, txt in norm_segments
+                if matches(txt) and (
+                    at_ms is None
+                    or (type(s_ms) is int and (
+                        (type(e_ms) is int and e_ms > s_ms and s_ms <= at_ms < e_ms)
+                        or ((e_ms is None or e_ms <= s_ms) and abs(s_ms - at_ms) <= 2000)
+                    ))
+                )
+            ]
             if not segments and at_ms is None and transcript.get("text"):
                 content = str(transcript["text"])
                 rows = [{"text": content[i:i+1500], "startMs": None, "endMs": None}
                         for i in range(0, len(content), 1500) if matches(content[i:i+1500])]
+            elif at_ms is not None and not rows and (transcript.get("text") or segments) and not has_timing:
+                result["hint"] = "该逐字稿源不含逐句毫秒时间戳，无法按 atMs 定位；请省略 atMs 并改用 offset/limit 分页或 contains 关键词检索。"
             result["transcriptSource"] = transcript.get("source")
         elif section == "comments":
             comments = work.get("commentItems") or []
@@ -2448,9 +2769,11 @@ def read_run_evidence(run, *, note_key=None, section="works", page=None, at_ms=N
                 cid = identity(row, i)
                 if (not comment_id or cid == comment_id) and matches(row.get("text") or row.get("content")):
                     entry = {"id": cid, **{key: row[key] for key in (
-                        "text", "content", "role", "authorName", "authorId", "parentId", "rootId", "context", "publishedAt", "likes", "likeMetric") if key in row}}
-                    if profile_url := comment_author_url(work_platform, row):
-                        entry["authorUrl"] = profile_url
+                        "text", "content", "role", "parentId", "rootId", "context", "publishedAt", "likes", "likeMetric") if key in row}}
+                    if _comment_is_creator(row, work.get("authorId")):
+                        entry.update({key: row[key] for key in ("authorName", "authorId") if key in row})
+                        if profile_url := comment_author_url(work_platform, row):
+                            entry["authorUrl"] = profile_url
                     rows.append(entry)
             result["coverage"] = comment_coverage(work)
             if comment_id and rows:
@@ -2619,6 +2942,9 @@ def _reuse_profile(run, options, runtime_dir, workspace_only):
             or not isinstance(target, dict) or not target.get("authorId")
             or not target.get("platform") or manifest.get("platform") != target["platform"]):
         raise BridgeError("PROFILE_RUN_REQUIRED", "请选择本次对话中已读取的博主主页记录。")
+    if not works:
+        warn_reason = manifest.get("warning") or "原主页采集到的作品数为 0（可能受平台后台懒加载或未登录态限制）"
+        raise BridgeError("EMPTY_PROFILE_SAMPLE", f"{warn_reason}，无法基于空样本重新排序。请先在浏览器前台打开主页或获取有效作品样本后再试。")
     previous = manifest.get("selection") or {}
     sort = options.get("sort") or previous.get("sort") or "latest"
     limit = options.get("limit", previous.get("requested", 5))
@@ -2683,7 +3009,7 @@ def _compact_wechat_payload(value):
             "commentId" in value
             and not value.get("isAuthor")
             and isinstance(value.get("username"), str)
-            and value["username"].endswith("@stranger")
+            and ("@" in value["username"] or len(value["username"]) >= 40)
         )
         is_failed_stat = value.get("status") == "failed" or value.get("readStatus") == "unknown"
         is_hidden_stat = value.get("readStatus") == "hidden"
@@ -2746,7 +3072,228 @@ def _compact_wechat_library_preview(items, limit=50):
     return compact
 
 
-def build_compact_result(action, slug, reply, out_dir=None, should_persist=True, runtime_dir=None, profile_options=None):
+_SHORT_SHARE_HOSTS = frozenset({
+    "v.douyin.com",
+    "xhslink.com",
+    "www.xhslink.com",
+    "b23.tv",
+    "vm.tiktok.com",
+    "vt.tiktok.com",
+})
+
+_SHORT_SHARE_REDIRECT_ALLOWED_SUFFIXES = (
+    "douyin.com",
+    "iesdouyin.com",
+    "xiaohongshu.com",
+    "rednote.com",
+    "xhslink.com",
+    "bilibili.com",
+    "b23.tv",
+    "tiktok.com",
+)
+
+_PRIORITY_SUMMARY_KEYS = (
+    "ok", "action", "status", "runId", "runDir", "taskId",
+    "platform", "pageType", "workCount", "itemCount", "accountCount", "suggestionCount",
+    "keyword", "scopeLabel", "profileTarget", "profile", "selection",
+    "openDetailTabs", "resolvedShortLinks",
+    "code", "error", "warning", "hint", "offlineSortableHint",
+    "digestTruncated", "digestReadHint", "sourceGuidance",
+    "files", "coverage", "gapCount", "gaps", "failures",
+    "costEstimate", "asrSummary", "previousAsrSummaries",
+    "retryAt", "riskPersistence", "candidates", "invalidTargets", "nextCursor",
+    "topWorksBasis", "stats", "sampleStats",
+)
+
+_TRAILING_SUMMARY_KEYS = (
+    "selectedWorks", "topWorks", "topByCommentsOrRecent", "topOutliers",
+    "digestPreview", "itemsPreview", "accountsPreview", "suggestionsPreview",
+)
+
+
+def _extract_embedded_http_url(raw_input):
+    text = str(raw_input or "").strip()
+    if not text:
+        return ""
+    match = re.search(r"https?://[^\s<>\"'()（）【】\[\]，。！？、]+", text)
+    if not match:
+        return text
+    return re.sub(r"[),.;:!?，。；：！？】）\]]+$", "", match.group(0))
+
+
+def _is_public_hostname(hostname, port=443):
+    if not hostname or hostname.lower() in ("localhost", "localhost.localdomain"):
+        return False
+    try:
+        ip = ipaddress.ip_address(hostname)
+        return not (ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_multicast or ip.is_unspecified)
+    except ValueError:
+        pass
+    try:
+        infos = socket.getaddrinfo(hostname, port, type=socket.SOCK_STREAM)
+    except OSError:
+        return False
+    if not infos:
+        return False
+    for info in infos:
+        addr = info[4][0]
+        try:
+            ip = ipaddress.ip_address(addr.split("%", 1)[0])
+        except ValueError:
+            return False
+        if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_multicast or ip.is_unspecified:
+            return False
+    return True
+
+
+def _host_allowed_for_short_redirect(hostname):
+    host = (hostname or "").lower()
+    return any(host == suffix or host.endswith("." + suffix) for suffix in _SHORT_SHARE_REDIRECT_ALLOWED_SUFFIXES)
+
+
+def _normalize_resolved_platform_url(raw_url):
+    try:
+        parsed = urlsplit(str(raw_url or "").strip())
+    except ValueError:
+        return ""
+    if parsed.scheme not in ("http", "https") or not parsed.hostname or parsed.username or parsed.password:
+        return ""
+    host = parsed.hostname.lower()
+    path = parsed.path or ""
+    if host in ("www.iesdouyin.com", "iesdouyin.com", "m.douyin.com", "www.douyin.com"):
+        m = re.match(r"^/(?:share/)?(video|note|slides|article)/(\d{15,25})(?:/|$)", path)
+        if m:
+            kind = "note" if m.group(1) in ("note", "slides", "article") else "video"
+            return f"https://www.douyin.com/{kind}/{m.group(2)}"
+        m = re.match(r"^/(?:share/)?user/([A-Za-z0-9_-]{8,128})(?:/|$)", path)
+        if m:
+            return f"https://www.douyin.com/user/{m.group(1)}"
+        modal_ids = parse_qs(parsed.query).get("modal_id", [])
+        if modal_ids and re.fullmatch(r"\d{15,25}", modal_ids[0]):
+            return f"https://www.douyin.com/video/{modal_ids[0]}"
+        return ""
+    if host in ("www.bilibili.com", "m.bilibili.com"):
+        m = re.match(r"^/video/(BV[A-Za-z0-9]{10})(?:/|$)", path)
+        if m:
+            parts = parse_qs(parsed.query).get("p", [])
+            suffix = f"/?p={parts[0]}" if parts and re.fullmatch(r"[1-9]\d{0,8}", parts[0]) and parts[0] != "1" else ""
+            return f"https://www.bilibili.com/video/{m.group(1)}{suffix}"
+        m = re.match(r"^/space/(\d{1,20})(?:/|$)", path)
+        if m:
+            return f"https://space.bilibili.com/{m.group(1)}"
+        return ""
+    if host == "space.bilibili.com":
+        m = re.match(r"^/(\d{1,20})(?:/|$)", path)
+        if m:
+            return f"https://space.bilibili.com/{m.group(1)}"
+        return ""
+    if host in ("www.xiaohongshu.com", "www.rednote.com"):
+        if re.match(r"^/(?:explore|discovery/item)/[a-f\d]{24}(?:/|$)", path, re.I) or re.match(r"^/user/profile/[a-f\d]{24}(?:/|$)", path, re.I):
+            return parsed._replace(scheme="https", fragment="").geturl()
+        return ""
+    if host in ("www.tiktok.com", "m.tiktok.com"):
+        m = re.match(r"^/(@[^/]+)/(video|photo)/(\d{10,25})(?:/|$)", path)
+        if m:
+            return f"https://www.tiktok.com/{m.group(1)}/{m.group(2)}/{m.group(3)}"
+        m = re.match(r"^/v/(\d{10,25})(?:\.html|/)?$", path)
+        if m:
+            return f"https://www.tiktok.com/video/{m.group(1)}"
+        m = re.match(r"^/(@[A-Za-z0-9._-]+)(?:/|$)", path)
+        if m:
+            return f"https://www.tiktok.com/{m.group(1)}"
+        return ""
+    return ""
+
+
+def _default_short_redirect_probe(url, timeout):
+    parsed = urlsplit(url)
+    port = parsed.port or (443 if parsed.scheme == "https" else 80)
+    if port not in (80, 443):
+        return 0, ""
+    if not _is_public_hostname(parsed.hostname, port):
+        return 0, ""
+    path = parsed.path or "/"
+    if parsed.query:
+        path = f"{path}?{parsed.query}"
+    headers = {
+        "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+        "Accept": "text/html,application/xhtml+xml,*/*;q=0.8",
+        "Connection": "close",
+    }
+    conn = None
+    try:
+        if parsed.scheme == "https":
+            conn = http.client.HTTPSConnection(parsed.hostname, port, timeout=timeout, context=ssl.create_default_context())
+        else:
+            conn = http.client.HTTPConnection(parsed.hostname, port, timeout=timeout)
+        conn.request("GET", path, headers=headers)
+        resp = conn.getresponse()
+        return resp.status, str(resp.getheader("Location") or "").strip()
+    except OSError:
+        return 0, ""
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except OSError:
+                pass
+
+
+def resolve_short_share_url(raw_input, *, timeout=8.0, max_hops=6, _request_fn=None):
+    """Safely expand mobile short share links (v.douyin.com / xhslink.com / b23.tv / vm.tiktok.com)
+    via hop-by-hop Location headers with strict SSRF & host allowlist checks and zero body downloads."""
+    if not isinstance(raw_input, str):
+        return raw_input
+    extracted = _extract_embedded_http_url(raw_input)
+    try:
+        parsed = urlsplit(extracted)
+    except ValueError:
+        return raw_input
+    if parsed.scheme not in ("http", "https") or not parsed.hostname or parsed.hostname.lower() not in _SHORT_SHARE_HOSTS:
+        return raw_input
+    current = parsed._replace(scheme="https", fragment="").geturl()
+    probe = _request_fn or _default_short_redirect_probe
+    deadline = time.monotonic() + max(1.0, float(timeout))
+    for _ in range(max(1, int(max_hops))):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        cur_parsed = urlsplit(current)
+        if not cur_parsed.hostname or not _host_allowed_for_short_redirect(cur_parsed.hostname):
+            break
+        if _request_fn is None and not _is_public_hostname(cur_parsed.hostname, cur_parsed.port or 443):
+            break
+        status, location = probe(current, min(remaining, 5.0))
+        if status not in (301, 302, 303, 307, 308) or not location:
+            break
+        nxt = urljoin(current, location)
+        normalized = _normalize_resolved_platform_url(nxt)
+        if normalized:
+            return normalized
+        nxt_parsed = urlsplit(nxt)
+        if nxt_parsed.scheme not in ("http", "https") or not nxt_parsed.hostname or not _host_allowed_for_short_redirect(nxt_parsed.hostname):
+            break
+        current = nxt_parsed._replace(scheme="https", fragment="").geturl()
+    return raw_input
+
+
+def _reorder_summary_fields(summary):
+    """Pin critical run/status/path/diagnostic keys at the top so client truncation never drops runDir or hints."""
+    ordered = {}
+    for key in _PRIORITY_SUMMARY_KEYS:
+        if key in summary:
+            ordered[key] = summary[key]
+    trailing = set(_TRAILING_SUMMARY_KEYS)
+    for key, val in summary.items():
+        if key not in ordered and key not in trailing:
+            ordered[key] = val
+    for key in _TRAILING_SUMMARY_KEYS:
+        if key in summary and key not in ordered:
+            ordered[key] = summary[key]
+    return ordered
+
+
+def build_compact_result(action, slug, reply, out_dir=None, should_persist=True, runtime_dir=None, profile_options=None, resolved_short_links=None):
     ok = bool(reply.get("ok"))
     data = reply.get("data") if isinstance(reply.get("data"), dict) else {}
     summary = {
@@ -2768,7 +3315,7 @@ def build_compact_result(action, slug, reply, out_dir=None, should_persist=True,
                 summary[field] = data[field]
     if action == "library_read" and ok and type(data.get("totalCount")) is int:
         summary["totalCount"] = data["totalCount"]
-    for field in ("code", "error", "taskId", "runId", "hint", "retryAt", "riskPersistence", "browserActivity", "candidates"):
+    for field in ("code", "error", "taskId", "runId", "hint", "retryAt", "riskPersistence", "browserActivity", "candidates", "invalidTargets"):
         if field in reply:
             if field == "candidates" and isinstance(reply[field], list):
                 summary[field] = [_safe_platform_tab(tab) for tab in reply[field] if isinstance(tab, dict)]
@@ -2828,9 +3375,15 @@ def build_compact_result(action, slug, reply, out_dir=None, should_persist=True,
         accounts = data["accounts"]
         summary["accountCount"] = len(accounts)
         summary["accountsPreview"] = [
-            {key: account[key] for key in ("id", "platform", "authorId", "name", "checkedAt", "status", "unseenCount", "error") if key in account}
-            for account in accounts[:10]
+            {key: account[key] for key in ("id", "platform", "authorId", "name", "url", "followers", "checkedAt", "status", "unseenCount", "error") if key in account}
+            for account in accounts[:50]
         ]
+        if len(accounts) > 50:
+            summary["accountsTruncated"] = True
+    if isinstance(data.get("openDetailTabs"), list) and data["openDetailTabs"]:
+        summary["openDetailTabs"] = [_safe_platform_tab(tab) for tab in data["openDetailTabs"] if isinstance(tab, dict)]
+    if resolved_short_links:
+        summary["resolvedShortLinks"] = resolved_short_links
     if data.get("platform"):
         summary["platform"] = data["platform"]
     if data.get("pageType"):
@@ -2846,6 +3399,11 @@ def build_compact_result(action, slug, reply, out_dir=None, should_persist=True,
     if isinstance(data.get("works"), list):
         works_list = data["works"]
         summary["workCount"] = len(works_list)
+        if action == "author_overview" and ok and works_list and summary.get("runDir"):
+            summary["offlineSortableHint"] = (
+                "该主页样本已落盘至 runDir；如需按最新(latest)/最热(top)/页面顺序(page)重排或调整篇数，"
+                "请直接传 profileRunDir=runDir 给 hongyan_author_overview（0 平台请求离线重排，勿重刷主页）。"
+            )
         if any(is_xhs_work(w) for w in works_list):
             summary["sourceGuidance"] = ("小红书原帖用 sourceMarkdown，保留全部参数。无有效原帖时用 fallbackMarkdown 或 sourceSearchUrl，严禁用编号拼裸链。"
                 "仅同一会话刚取得有效来源时可用 noteKey 补采。遇 XHS_SOURCE_REQUIRED 请读已开页或提供完整分享链接，遇验证或失败请勿重试。")
@@ -2875,7 +3433,11 @@ def build_compact_result(action, slug, reply, out_dir=None, should_persist=True,
         ]
         if outlier_hits and not profile_options:
             outlier_hits.sort(key=lambda w: float(w["outlier"]["ratio"]), reverse=True)
-            summary["topOutliers"] = [compact_work_entry(w) for w in outlier_hits[:5]]
+            slim_keys = ("noteKey", "title", "titlePreview", "authorName", "publishedDate", "views", "likes", "outlier", "sourceUrl", "sourceMarkdown")
+            summary["topOutliers"] = [
+                {k: entry[k] for k in slim_keys if k in entry and entry[k] != ""}
+                for entry in (compact_work_entry(w) for w in outlier_hits[:5])
+            ]
         gaps = detect_work_gaps(works_list)
         if gaps:
             summary["gapCount"] = len(gaps)
@@ -2886,7 +3448,7 @@ def build_compact_result(action, slug, reply, out_dir=None, should_persist=True,
     if action not in ("commercial_query", "wechat_query") and isinstance(data.get("items"), list):
         summary["itemCount"] = len(data["items"])
         is_wechat_lib = action == "library_read" and data.get("kind") == "wechat"
-        preview_limit = 50 if is_wechat_lib else 10
+        preview_limit = 100 if action == "library_read" else 10
         summary["itemsPreview"] = (
             _compact_wechat_library_preview(data["items"], limit=preview_limit)
             if is_wechat_lib
@@ -2915,22 +3477,28 @@ def build_compact_result(action, slug, reply, out_dir=None, should_persist=True,
                 summary["upgradeHint"] = (
                     f"检测到本机红研 AI 连接助手有新版 v{data['latestHelperVersion']}（当前 v{data.get('helperVersion') or '未知'}）。"
                     "PyPI 安装用户运行 `pip install -U hongyan-mcp`（uvx 用户运行 `uvx --refresh hongyan-mcp`）；"
-                    "插件安装包用户请在红研「设置 → AI Agent 连接」点击一键更新助手并把升级指引粘贴给当前 AI 工具，完成后重启客户端。"
+                    "插件用户请打开「红研设置 → 自动化与设备 → AI Agent 连接」。正在自动更新时请等待。若显示「已连接旧版助手」，点「立即下载并复制升级提示词」，把安装包保存到「下载」文件夹，把升级提示词粘贴到桌面 AI 的新对话并发送。完成后回到红研点「我升级好了，检测一下」。"
                 )
             summary["data"] = data
     elif action == "task_status" and data:
         summary["task"] = {key: data[key] for key in ("taskId", "kind", "createdAt") if key in data}
-    return summary
+    return _reorder_summary_fields(summary)
 
 
 def execute_command(action, payload=None, out_dir=None, slug="", runtime_dir=None, timeout_seconds=240.0,
                     cancel_event=None, on_progress=None, workspace_only=False):
-    payload = payload or {}
+    payload = dict(payload or {})
     profile_options = None
+    resolved_short_links = {}
     if action == "author_overview":
-        payload = dict(payload)
+        if isinstance(payload.get("url"), str) and payload["url"].strip():
+            expanded = resolve_short_share_url(payload["url"])
+            if expanded != payload["url"]:
+                resolved_short_links[payload["url"]] = expanded
+                payload["url"] = expanded
         options = {key: payload.pop(key) for key in ("sort", "limit") if key in payload}
         if "profileRunDir" in payload:
+            payload.pop("hideDevCloudTools", None)
             run = payload.pop("profileRunDir")
             if not str(run or "").strip() or payload or out_dir:
                 raise BridgeError("INVALID_INPUT", "重看已保存的主页只需指定原目录和排序、数量。刷新时请单独指定博主。")
@@ -2938,6 +3506,17 @@ def execute_command(action, payload=None, out_dir=None, slug="", runtime_dir=Non
         if options or not any(k in payload for k in ("url", "tabId", "authorId")):
             profile_options = {"sort": options.get("sort", "latest"), "limit": options.get("limit", 5)}
             _validate_profile_options(**profile_options)
+    elif action == "work_enrich" and isinstance(payload.get("targets"), list):
+        new_targets = []
+        for item in payload["targets"]:
+            if isinstance(item, str) and item.strip():
+                expanded = resolve_short_share_url(item)
+                if expanded != item:
+                    resolved_short_links[item] = expanded
+                new_targets.append(expanded)
+            else:
+                new_targets.append(item)
+        payload["targets"] = new_targets
     if action in ("work_enrich", "task_resume"):
         validate_charge_options(payload, resume=action == "task_resume")
     capability = None
@@ -2982,9 +3561,21 @@ def execute_command(action, payload=None, out_dir=None, slug="", runtime_dir=Non
         "REQUEST_TIMEOUT", "BRIDGE_DISCONNECTED", "BRIDGE_RESPONSE_FAILED", "BRIDGE_EMPTY_RESPONSE", "INVALID_RESPONSE", "CANCEL_NOT_DELIVERED",
     ):
         reply = {**reply, "status": "unknown", "hint": "先用原任务 ID 查询状态。没有任务 ID 时可用 hongyan task status latest，并核对作品与账单。请勿直接重发转录。"}
-    should_persist = (action not in ("status", "task_status") or (action == "task_status" and bool(out_dir))) and reply.get("code") != "CANCELLED"
+    precheck_error_codes = {
+        "INVALID_INPUT", "INVALID_PLATFORM", "INVALID_AUTHOR", "INVALID_TARGET", "INVALID_TARGETS",
+        "INVALID_QUERY", "DUPLICATE_TARGET", "TOO_MANY_TARGETS", "TOO_MANY_IMAGE_TARGETS",
+        "INVALID_SOURCE_TARGETS", "SHORT_LINK_UNRESOLVED", "INVALID_LIBRARY_QUERY", "INVALID_LIBRARY_KIND",
+        "INVALID_LIBRARY_CURSOR", "INVALID_TOPIC_TITLE",
+    }
+    is_precheck_failure = (not out_dir) and (not reply.get("ok")) and (reply.get("code") in precheck_error_codes)
+    should_persist = (
+        (action not in ("status", "task_status") or (action == "task_status" and bool(out_dir)))
+        and reply.get("code") != "CANCELLED"
+        and not is_precheck_failure
+    )
     return build_compact_result(action, slug or action, reply, out_dir=out_dir, should_persist=should_persist,
-                                runtime_dir=runtime_dir, profile_options=profile_options)
+                                runtime_dir=runtime_dir, profile_options=profile_options,
+                                resolved_short_links=resolved_short_links or None)
 
 
 def doctor_diagnostics(runtime_dir=None, client=None):
@@ -2998,7 +3589,7 @@ def doctor_diagnostics(runtime_dir=None, client=None):
     verified = [row for row in configured if row.get("lastSuccessAt")]
     next_step = ("最近 24 小时有 MCP 调用成功。换项目后可在新对话通过 hongyan_status 复核。" if verified else
                  "已写入用户级配置。请在客户端启用并信任红研，必要时重新加载，在新对话只通过 MCP 调用 hongyan_status。" if configured else
-                 "浏览器已连接，但没有检测到可用的全局 MCP 配置。请在红研设置中获取对应客户端的修复指引。")
+                 "浏览器已连接，但没有检测到可用的全局 MCP 配置。请回到「红研设置 → 自动化与设备 → AI Agent 连接」，点「下载助手并复制修复提示词」，保存安装包后，将修复提示词发到目标 Agent 的新对话。")
     if client and clients and clients[0]["state"] == "disabled":
         next_step = "该客户端已禁用红研，请在客户端确认是否启用。配置未改动。"
     elif client and clients and clients[0]["state"] in ("conflict", "unreadable"):
@@ -3006,12 +3597,15 @@ def doctor_diagnostics(runtime_dir=None, client=None):
     if status_res.get("code") == "BRIDGE_PERMISSION_DENIED":
         next_step = status_res.get("error") or next_step
     elif not bridge_running:
-        next_step = status_res.get("hint") or status_res.get("error") or _offline_bridge_hint()
+        next_step = status_res.get("hint") or (
+            _offline_bridge_hint() if status_res.get("code") == "BRIDGE_NOT_RUNNING"
+            else status_res.get("error") or _offline_bridge_hint()
+        )
     running = (status_res.get("data") or {}).get("helperVersion") if bridge_running else None
     if running and running != diag["version"]:
         # Files on disk were upgraded, but the browser still runs the previous connection process.
-        next_step = (f"浏览器仍在运行旧连接助手 {running}（磁盘已是 {diag['version']}）。等当前任务结束后，在「红研设置 → AI Agent 连接」关闭再打开连接，"
-                     "然后重新运行 hongyan doctor。收费确认前先完成这一步。")
+        next_step = (f"浏览器仍在运行旧连接助手 {running}（磁盘已是 {diag['version']}）。等当前任务结束后，在「红研设置 → 自动化与设备 → AI Agent 连接」关闭再打开「连接桌面 AI」开关。"
+                     "若仍显示安装步骤，点「我装好了，重新检测」。无需重复安装。再运行 hongyan doctor，收费确认前先完成这一步。")
     return {
         "ok": True,
         "status": ("needs_browser" if not bridge_running else
@@ -3080,7 +3674,7 @@ def build_parser():
     p_enrich.add_argument("targets", nargs="+", help="作品链接或 noteKey（如 xhs:... / dy:... / bili:BV...:p1 / yt:... / tk:...）")
     p_enrich.add_argument("--comments", type=int, default=0, help="评论采样条数（0-100，默认不补读评论）")
     p_enrich.add_argument("--transcript", action="store_true", help="提取视频逐字稿（优先复用本地缓存）")
-    p_enrich.add_argument("--asr", choices=("auto", "local", "cloud"), default="auto", help="auto 优先复用已有稿，超过红研设置的 Agent 时长阈值（默认 3 分钟，见 status 的 cloudAsr.agentOfficialAfterMinutes）用官方积分，较短视频沿用插件设置。local 只用本地 Whisper、绝不扣积分；cloud 指定已配置的云端通道。")
+    p_enrich.add_argument("--asr", choices=("auto", "free_only", "local", "cloud"), default="auto", help="auto 优先复用已有稿，超过红研设置的 Agent 时长阈值（默认 3 分钟，见 status 的 cloudAsr.agentOfficialAfterMinutes）用官方积分，较短视频沿用插件设置。free_only 仅提取平台免费公开字幕或本机缓存、绝不发起新语音转录；local 只用本地 Whisper、绝不扣积分；cloud 指定已配置的云端通道。")
     p_enrich.add_argument("--asr-quote-id", help="本批费用报价 costEstimate.quoteId，与 --confirm-cloud-asr 一起使用")
     p_enrich.add_argument("--confirm-cloud-asr", action="store_true", help="整批超出自动放行预算时确认执行云端语音转录")
     p_enrich.add_argument("--out", help="自定义落盘目录")
@@ -3091,11 +3685,11 @@ def build_parser():
     p_evidence = sub.add_parser("evidence", help="从已完成的红研本地结果查原文、图页、视频时间段或评论，零平台请求")
     p_evidence.add_argument("--run", required=True, help="已落盘的红研结果目录")
     p_evidence.add_argument("--work", help="稳定作品编号")
-    p_evidence.add_argument("--section", default="works", choices=("works", "body", "images", "transcript", "comments"))
+    p_evidence.add_argument("--section", default="works", choices=("works", "body", "chapters", "images", "transcript", "comments"))
     p_evidence.add_argument("--page", type=int, help="从 1 开始的图页编号")
     p_evidence.add_argument("--at-ms", type=int, help="口播时间点，毫秒")
     p_evidence.add_argument("--comment-id", help="评论编号")
-    p_evidence.add_argument("--contains", help="仅匹配已有文字")
+    p_evidence.add_argument("--contains", help="按关键词过滤已有文字（支持用 | 分隔多个词做或匹配）")
     p_evidence.add_argument("--from", dest="start_date", help="筛选作品，发布日期下界（上海自然日，含）")
     p_evidence.add_argument("--through", dest="end_date", help="筛选作品，发布日期上界（含）")
     p_evidence.add_argument("--followers-below", type=int, help="默认仅纳入粉丝精确值严格低于该值的作品")

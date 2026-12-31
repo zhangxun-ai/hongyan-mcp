@@ -2,6 +2,22 @@
 
 All notable changes to `hongyan-mcp` are documented in this file.
 
+## [2026.12.31.6] - 2026-12-31
+
+### English
+
+- **Conservative 12-Tool Public Catalog by Default (Aligned with Store Extension)**: Default `tools/list` exposes the 12 core multi-platform research tools and 5 workflow prompts fully supported by the public Chrome/Edge Store extension (eliminating dead-end errors on unreleased cloud tools). Full 29-tool dev catalog remains available via `HONGYAN_MCP_DEV_CLOUD=1`.
+- **~45%–55% Slimmer MCP Payloads (Lossless Disk Artifacts)**: Trimmed empty/default metric precision pairs, duplicate Xiaohongshu fallback URLs, and `not_requested` coverage placeholders from MCP tool responses (`hongyan_search_sample`, `hongyan_enrich_works`, `hongyan_author_overview`, `hongyan_read_current_page`, `hongyan_resume_task`) so agents read results inline without unnecessary spill files, while keeping complete raw fields on disk (`works.json`, `manifest.json`, `digest.md`).
+- **Multi-Term `|` Filtering & Bare `runId`/`taskId` Lookup**: `hongyan_evidence(contains="termA|termB")` now supports OR-matching across works, body (with overlapping snippet merge), transcript, and comments; `runDir` and `profileRunDir` accept bare session `runId`/`taskId` directly.
+- **Cross-Source Collaboration & Short-Link Hardening**: Added clear boundary collaboration guidance in `SERVER_INSTRUCTIONS` and `hongyan_preflight` (use Hongyan MCP for the 6 social platforms; let the host agent complement non-social official/public web sources); added SSRF-safe short-link expansion (`v.douyin.com` / `b23.tv` / `xhslink.com`), `"xiaohongshu"` platform alias acceptance, and clearer error diagnostics. Pair with extension `26.12.31.2+` for Bilibili wbi/v2 free AI subtitles, YouTube caption cache recovery, and Xiaohongshu relative-date/session-link fixes.
+
+### 简体中文
+
+- **默认对齐正式商店版（保守 12 核心工具目录）**：公开版默认暴露与 Chrome/Edge 正式商店版完全一致的 **12 个核心调研工具与 5 个工作流 Prompt**，避免普通用户误调尚未在商店开放的云端内测工具；开发与内测环境仍可通过 `HONGYAN_MCP_DEV_CLOUD=1` 启用全量 29 工具。
+- **MCP 返回体无损瘦身（体积直降 45%–55%）**：在 MCP 返回层裁剪空值、默认 `exact` 精度标记、重复小红书兜底 URL 与未请求评论占位对象（完整数据照旧全量落盘至 `works.json`/`manifest.json`/`digest.md`），大幅减少大返回溢写与额外读文件轮次。
+- **证据回查支持 `|` 多词或匹配 & 裸 `runId`/`taskId` 直查**：`hongyan_evidence(contains="就业|薪资")` 支持多词“或”过滤（正文相邻命中自动合并窗口）；`runDir` 与 `profileRunDir` 兼容直接传入同会话 `runId`/`taskId`。
+- **跨源协同分工、短链解析与错误诊断升级**：明确「六端社媒统一走红研 MCP + 外部官方/法规/工商/招聘等非社媒公开数据由宿主联网协同补齐」；新增防 SSRF 短链展开（`v.douyin.com`/`b23.tv`/`xhslink.com`）、支持 `platform="xiaohongshu"` 别名与小红书长词检索缩词指引。搭配新版扩展 `26.12.31.2+` 可同时获得 B 站 wbi/v2 免费 AI 字幕、YouTube 字幕稳定性、小红书相对日期误差消解与同会话补采保留 `public_share_session`。
+
 ## [2026.12.29.10] - 2026-12-29
 
 ### English

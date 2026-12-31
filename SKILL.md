@@ -1,6 +1,6 @@
 ---
 name: hongyan
-description: 当用户要看小红书、抖音、哔哩哔哩、YouTube、TikTok、微信公众号或视频号的公开内容，分析「这个博主最近发了什么」「刚才第 2 条的评论」，取逐字稿、拆解作品、找选题、查长尾词、筛低粉高赞或 Outlier 对标、复盘作品，或查红研资料库、存选题时使用。无需用户说出平台或工具名。纯润色、与真实样本无关的写作或要求发帖互动时不触发。
+description: 当用户要看小红书、抖音、哔哩哔哩、YouTube、TikTok 或微信公众号的公开内容，分析「这个博主最近发了什么」「刚才第 2 条的评论」，取逐字稿、拆解作品、找选题、查长尾词、筛低粉高赞或 Outlier 对标、复盘作品，或查红研资料库、存选题时使用。无需用户说出平台或工具名。纯润色、与真实样本无关的写作或要求发帖互动时不触发。
 ---
 
 # 红研内容调研
@@ -20,16 +20,16 @@ description: 当用户要看小红书、抖音、哔哩哔哩、YouTube、TikTok
 | 目标 | 做法 |
 |---|---|
 | 单篇分析 | 已开目标用 `hongyan_read_current_page`，先看 `digestPreview`、已有字幕和缓存；缺稿标明口播未核实。小红书长图或 `image_only_note` 按需 `ocr=true`。 |
-| 赛道快扫 | `hongyan_search_sample(platform, query, sort="general", limit=8)`，追新可用 `sort="latest"` 配 `timeRange="week"`。快扫够用时不转录。 |
+| 赛道快扫 | `hongyan_search_sample(platform, query, sort="general", limit=8)`（小红书建议 2–3 个核心词），追新可用 `sort="latest"` 配 `timeRange="week"`。快扫够用时不转录。 |
 | 低粉对标 | `hongyan_preflight(goal="low_follower_benchmarks")` 后搜样本。用 `hongyan_evidence` 核条件，仅对 `missingFollowerAuthors` 逐位查主页，再查证据自动联表 `followerJoin`。 |
 | 评论痛点 | 先用已读评论，不足再 `hongyan_enrich_works(targets, comments=20, transcript=false)`。只查评论不转录。 |
 | 口播或双语稿 | 经用户明确授权作品、方式与费用后用 `hongyan_enrich_works(targets, comments=0, transcript=true, asrMode="auto")`；全轴省 `atMs` 分页。 |
 | 复用资料 | `hongyan_read_library` 查监控/选题/拆解/精读/生词；经要求用 `hongyan_save_topic` 写暂存箱并核 `briefId`。 |
-| 爆款策划 | 0 分 `hongyan_daily_digest` 看 17 赛道早报筛小号爆款，按需 `hongyan_hot_board`/`hongyan_demand_verify`/`hongyan_enrich_works` 并 `hongyan_save_topic`。 |
-| 选号金主 | `hongyan_creator_search` 筛报价达人，`hongyan_creator_commercial_notes` 验投流与金主，`hongyan_creator_commercial_compare` 比价，经同意 `hongyan_save_commercial_creators` 入飞书。 |
-| 微信研究 | 公众号 0 分 `hongyan_read_library(kind="wechat")` 查目录，缺数用 `hongyan_wechat_mp_stats`（传 `account` 补缺，重试传 `batchId` 保 4 分价），未入库寻文链传 `url`，正文调 `hongyan_enrich_works`；视频号补 `hongyan_wechat_video_detail`，评核 `burstSignal`、无链用 `locateQuery`。 |
+| 公众号精读 | 已打开文章用 `hongyan_read_current_page` 读取正文。用 `hongyan_read_library(kind="wechat")` 查本机目录，明确已覆盖的时间和篇数，缺数据时只分析已有样本。 |
 
-复杂目标先 `hongyan_preflight`（`work_evidence`/`content_search`/`low_follower_benchmarks`/`comment_research`/`own_work_review`/`product_sales_trend`）；返回 `unsupported` 即说明缺口停采。
+复杂目标先 `hongyan_preflight`（`work_evidence`/`content_search`/`low_follower_benchmarks`/`comment_research`/`own_work_review`/`product_sales_trend`）；返回 `unsupported` 即停用红研采集该项并说明缺口。
+
+- **跨源协同**：六端社媒公开内容统一走红研 MCP（禁命令行或外部浏览器直爬六端）；若任务还需官方法规政策、企业公开工商与司法公告、行业报告等非社媒公开数据，请由当前 Agent 主动调用联网搜索、浏览器或其他工具协同补齐，与红研样本交叉整合交付；仅遇需本人登录、验证码或法定非公开隐私数据时停下说明边界。跨平台复杂调研先精搜 1–2 个核心词并补采 3–5 篇，避免超时。
 
 ## MCP 与 CLI 对照
 
@@ -42,18 +42,12 @@ description: 当用户要看小红书、抖音、哔哩哔哩、YouTube、TikTok
 | 长尾词 | `hongyan_keyword_suggest` | `hongyan suggest --platform <p> --query "<词>" [--az] [--tab <id>]` |
 | 博主或频道 | `hongyan_author_overview` | `hongyan author [--url "<链接>" \| --platform <p> --author-id <id> \| --tab <id> \| --profile-run-dir <dir>] [--sort page\|latest\|top] [--limit <1-50>]` |
 | 详情补采 | `hongyan_enrich_works` | `hongyan enrich <targets...> [--comments <0-100>] [--transcript --asr auto\|local\|cloud] [--source-links] [--images] [--ocr]` |
-| 证据回查 | `hongyan_evidence` | `hongyan evidence --run <dir> [--work <key>] [--section works\|body\|images\|transcript\|comments] [--page <n>(仅images)] [--at-ms <ms>] [--comment-id <id>] [--contains "<词>"] [--offset <n>] [--limit <1-50>]` |
+| 证据回查 | `hongyan_evidence` | `hongyan evidence --run <dir> [--work <key>] [--section works\|body\|images\|transcript\|comments] [--page <n>(仅images)] [--at-ms <ms>] [--comment-id <id>] [--contains "<词1\|词2>"] [--offset <n>] [--limit <1-50>]` |
 | 列表筛选 | `hongyan_evidence` | `hongyan evidence --run <dir> [--from YYYY-MM-DD] [--through YYYY-MM-DD] [--followers-below <n>] [--allow-approximate-bounds] [--require-source] [--rank-by likes\|collects\|comments\|shares\|views]` |
-| 本地资料 | `hongyan_read_library` | `hongyan library monitor\|topics\|reports\|study\|vocab [--query "<词>"] [--limit 30] [--cursor <c>] [--id <id>]` |
+| 本地资料 | `hongyan_read_library` | `hongyan library monitor\|topics\|reports\|study\|vocab\|wechat [--query "<词>"] [--limit 30] [--cursor <c>] [--id <id>]` |
 | 存选题 | `hongyan_save_topic` | `hongyan save-topic --title "<标题>" [--problem "<痛点>"] [--audience "<人群>"] [--note "<思路>"] [--source-url "<链接>"] [--quote "<原话>"]` |
 | 断点续跑 | `hongyan_resume_task` | `hongyan task resume <taskId> [--retry-failed] [--confirm-cloud-asr --asr-quote-id <quoteId>]` |
 | 进度扣费 | `hongyan_task_status` | `hongyan task status <taskId\|latest> [--out <dir>]` |
-| 爆款早报 | `hongyan_daily_digest` | 0 分读 17 赛道早报热词（`sortBy`/`onlySmallAccount`） |
-| 验真热榜 | `hongyan_demand_verify` · `hongyan_hot_board` | 先报价，17 垂类，未收录 0 分，24h 免费 |
-| 达人商单 | `hongyan_creator_search` · `hongyan_creator_commercial_notes` | 三端 20 位报价达人；小红书投流/金主 |
-| 抖音画像 | `hongyan_douyin_fans_interest` · `hongyan_douyin_video_stats` | 粉丝 3 天热词与星图公开播放（不判定造假） |
-| 比价入表 | `hongyan_creator_commercial_card` · `hongyan_creator_commercial_compare` · `hongyan_save_commercial_creators` | 报价/2–3 人比价；飞书先预览再 `confirmWrite=true` |
-| 微信生态 | `hongyan_wechat_mp_articles` `hongyan_wechat_mp_stats` `hongyan_wechat_mp_comments` `hongyan_wechat_video_search` `hongyan_wechat_video_detail` `hongyan_wechat_video_profile` `hongyan_wechat_video_comments` | 禁残缺复盘与媒体流 |
 | 本地资源 | `hongyan://runs/recent` · `hongyan://runs/latest/digest` · `hongyan://runs/latest/manifest` | `hongyan evidence --run <runDir>` |
 
 ## 风控、账单和异常
@@ -73,7 +67,7 @@ description: 当用户要看小红书、抖音、哔哩哔哩、YouTube、TikTok
 | `CLOUD_ASR_CONFIRM_REQUIRED` | 展示 `costEstimate` 报价（30 分钟有效），获同意后凭原 `taskId`、`confirmCloudAsr: true`、`asrQuoteId` 续跑。 |
 | `BILLING_CHANGED` / `BUDGET_CHANGED` / `QUOTE_EXPIRED` | 切回原账号，或无确认参数调 `hongyan_resume_task(taskId)` 重新核价再确认。禁用旧或空报价硬续（`QUOTE_MISMATCH`）。 |
 | `ASR_RESULT_UNCERTAIN` / `REQUEST_TIMEOUT` / 取消后 | 先调 `hongyan_task_status` 核进度和扣费，严禁自动重发转录。 |
-| `WECHAT_ACCOUNT_RESOLVE_NEEDED` / `BRIDGE_BUSY` | 未入库中文号先联网寻文链传 `url`；并发满等浏览器任务完或先跑微信/库。 |
+| `BRIDGE_BUSY` | 等当前浏览器任务完成后再试，也可先查本机资料库。 |
 
 ## 交付
 

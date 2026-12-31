@@ -3,7 +3,7 @@
   "name": "io.github.zhangxun-ai/hongyan-mcp",
   "title": "Hongyan MCP for RedNote, Douyin, Bilibili, YouTube, TikTok & WeChat",
   "description": "Research Xiaohongshu, Douyin, Bilibili, YouTube, TikTok & WeChat with the Hongyan Pro extension.",
-  "version": "2026.12.29.10",
+  "version": "2026.12.31.6",
   "repository": {
     "url": "https://github.com/zhangxun-ai/hongyan-mcp",
     "source": "github"
@@ -13,7 +13,7 @@
     {
       "registryType": "pypi",
       "identifier": "hongyan-mcp",
-      "version": "2026.12.29.10",
+      "version": "2026.12.31.6",
       "transport": {
         "type": "stdio"
       }

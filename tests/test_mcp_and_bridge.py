@@ -36,11 +36,11 @@ class TestMcpProtocol(unittest.TestCase):
             self.assertEqual(resp["result"]["serverInfo"]["name"], "hongyan-agent-bridge")
             self.assertIn("tools", resp["result"]["capabilities"])
 
-    def test_tools_list_includes_all_29_tools_and_annotations(self):
+    def test_tools_list_defaults_to_12_public_core_tools_and_annotations(self):
         state = {"protocol": "2025-11-25"}
         resp = mcp_server.handle_rpc({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}, state=state)
         tools = resp["result"]["tools"]
-        self.assertEqual(len(tools), 29)
+        self.assertEqual(len(tools), 12)
         for tool in tools:
             self.assertIn("name", tool)
             self.assertIn("description", tool)
@@ -59,13 +59,12 @@ class TestMcpProtocol(unittest.TestCase):
             state={},
         )["result"]
         self.assertIn("instructions", init_25)
+        self.assertIn("协同补齐", init_25["instructions"])
         self.assertTrue({"tools", "prompts", "resources"}.issubset(init_25["capabilities"].keys()))
         prompts = mcp_server.handle_rpc({"jsonrpc": "2.0", "id": 11, "method": "prompts/list"}, state=state)["result"]["prompts"]
         self.assertCountEqual([p["name"] for p in prompts], [
             "profile_review", "topic_quick_scan", "work_deep_breakdown",
             "comment_pain_points", "low_follower_benchmark",
-            "commercial_topic_sprint", "commercial_creator_sourcing",
-            "commercial_sponsor_radar", "wechat_account_research", "wechat_video_research",
         ])
         profile = next(t for t in tools if t["name"] == "hongyan_author_overview")
         fields = profile["inputSchema"]["properties"]
@@ -124,8 +123,21 @@ class TestMcpProtocol(unittest.TestCase):
         )
         lines = [json.loads(line) for line in proc.stdout.strip().splitlines()]
         self.assertEqual([msg["id"] for msg in lines], [1, 2, 3, 4])
-        self.assertEqual(len(lines[2]["result"]["tools"]), 29)
+        self.assertEqual(len(lines[2]["result"]["tools"]), 12)
         self.assertEqual(lines[3]["result"]["structuredContent"]["status"], "conditional")
+
+        # Opt-in dev cloud mode exposes full 29 tools & 10 prompts
+        dev_proc = subprocess.run(
+            [sys.executable, str(ROOT / "mcp_server.py")],
+            input=requests,
+            text=True,
+            capture_output=True,
+            check=True,
+            timeout=15,
+            env={**os.environ, "HONGYAN_MCP_DEV_CLOUD": "1"},
+        )
+        dev_lines = [json.loads(line) for line in dev_proc.stdout.strip().splitlines()]
+        self.assertEqual(len(dev_lines[2]["result"]["tools"]), 29)
 
 
 class TestFivePlatformTools(unittest.TestCase):
@@ -138,7 +150,7 @@ class TestFivePlatformTools(unittest.TestCase):
     @patch.object(mcp_server, "execute_command", return_value={"ok": True})
     def test_five_platform_search_payload(self, execute):
         props = mcp_server.TOOL_BY_NAME["hongyan_search_sample"]["inputSchema"]["properties"]
-        self.assertEqual(set(props["platform"]["enum"]), {"xhs", "douyin", "bilibili", "youtube", "tiktok"})
+        self.assertEqual(set(props["platform"]["enum"]), {"xhs", "xiaohongshu", "douyin", "bilibili", "youtube", "tiktok"})
         self.assertIn("latest", props["sort"]["enum"])
         self.assertIn("week", props["timeRange"]["enum"])
         for platform in props["platform"]["enum"]:
@@ -147,7 +159,7 @@ class TestFivePlatformTools(unittest.TestCase):
             })
             self.assertFalse(result["isError"])
             self.assertEqual(execute.call_args.args, ("search_sample", {
-                "platform": "xiaohongshu" if platform == "xhs" else platform, "query": "travel",
+                "platform": "xiaohongshu" if platform in ("xhs", "xiaohongshu") else platform, "query": "travel",
                 "mode": "topics", "sort": "latest", "timeRange": "week", "limit": 8,
             }))
 
@@ -165,7 +177,7 @@ class TestFivePlatformTools(unittest.TestCase):
         self.assertNotIn("note", receipt)
         self.assertFalse(self.call_tool("hongyan_read_library", {"kind": "topics", "id": receipt["briefId"]})["isError"])
         self.assertEqual(execute.call_args.args, ("library_read", {
-            "kind": "topics", "query": "", "limit": 50, "id": "manual:abc",
+            "kind": "topics", "query": "", "limit": 50, "id": "manual:abc", "hideDevCloudTools": True,
         }))
 
     def test_library_links_keep_part_time_and_original_creator(self):
@@ -461,11 +473,25 @@ class TestXiaohongshuLinksAndSilentUpdate(unittest.TestCase):
             self.assertEqual(wb["path"], str(home / ".workbuddy/mcp.json"))
 
     def test_wechat_and_concurrency_upgrades(self):
-        stats_props = mcp_server.TOOL_BY_NAME["hongyan_wechat_mp_stats"]["inputSchema"]["properties"]
+        # Verify dev-cloud tool schemas in opt-in mode via subprocess without mutating process globals
+        probe = (
+            "import json, mcp_server as m\n"
+            "print(json.dumps({\n"
+            "  'stats': list(m.TOOL_BY_NAME['hongyan_wechat_mp_stats']['inputSchema']['properties'].keys()),\n"
+            "  'digest': m.TOOL_BY_NAME['hongyan_daily_digest']['inputSchema']['properties']['kind']['enum'],\n"
+            "  'count': len(m.TOOLS),\n"
+            "}))\n"
+        )
+        out = json.loads(subprocess.check_output(
+            [sys.executable, "-B", "-c", probe],
+            cwd=str(ROOT),
+            text=True,
+            env={**os.environ, "HONGYAN_MCP_DEV_CLOUD": "1"},
+        ))
+        self.assertEqual(out["count"], 29)
         for field in ("account", "fromDate", "throughDate", "onlyHeadline", "batchId"):
-            self.assertIn(field, stats_props)
-        digest_props = mcp_server.TOOL_BY_NAME["hongyan_daily_digest"]["inputSchema"]["properties"]
-        self.assertEqual(set(digest_props["kind"]["enum"]), {"hot-board", "demand-sample"})
+            self.assertIn(field, out["stats"])
+        self.assertEqual(set(out["digest"]), {"hot-board", "demand-sample"})
 
         compacted = cli._compact_wechat_payload({
             "exportId": "exp1",
@@ -484,6 +510,41 @@ class TestXiaohongshuLinksAndSilentUpdate(unittest.TestCase):
         self.assertEqual(host.MAX_GLOBAL_PENDING, 12)
         self.assertNotIn("wechat_mp_stats", host.BROWSER_HEAVY_ACTIONS)
         self.assertNotIn("library_read", host.BROWSER_HEAVY_ACTIONS)
+
+    def test_mcp_payload_slimming_and_multi_term_evidence(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp)
+            (p / "manifest.json").write_text(json.dumps({"runId": "r-or", "action": "work_enrich", "files": {"worksJson": "works.json"}}), encoding="utf-8")
+            (p / "works.json").write_text(json.dumps([
+                {"noteKey": "bili:BV1BD4h6XEbG:p1", "platform": "bilibili", "title": "Java转AI薪资实录", "body": "讨论就业与薪资"},
+                {"noteKey": "bili:BV1BD4h6XEbH:p1", "platform": "bilibili", "title": "美食探店", "body": "火锅"},
+            ], ensure_ascii=False), encoding="utf-8")
+            res = cli.read_run_evidence(str(p), section="works", contains="就业|薪资")
+            self.assertEqual(res["total"], 1)
+            self.assertEqual(res["rows"][0]["noteKey"], "bili:BV1BD4h6XEbG:p1")
+
+        raw = {
+            "ok": True, "action": "search_sample", "status": "complete", "runDir": "/tmp/r",
+            "files": {"worksJson": "/tmp/r/works.json", "worksCsv": "/tmp/r/works.csv", "digestMd": "/tmp/r/digest.md", "detailCount": 1},
+            "failures": [], "topByCommentsOrRecent": [], "discardedCount": 0, "attempt": "none",
+            "topWorks": [{
+                "noteKey": "xhs:6b1a3a9d000000001300bcf4", "title": "测试", "type": "normal",
+                "likes": "42", "likesPrecision": "exact", "views": "", "viewsPrecision": "unknown",
+                "hasTranscript": False, "commentSampleCount": 0,
+                "sourceUrl": "https://www.rednote.com/discovery/item/6b1a3a9d000000001300bcf4?source=webshare&xhsshare=pc_web&xsec_token=AB1=&xsec_source=pc_share",
+                "sourceLinkStatus": "public_share_session",
+                "sourceMarkdown": "[查看原帖](https://www.rednote.com/discovery/item/6b1a3a9d000000001300bcf4?source=webshare&xhsshare=pc_web&xsec_token=AB1=&xsec_source=pc_share)",
+                "sourceFallbackUrl": "https://www.rednote.com/user/profile/1",
+                "sourceSearchUrl": "https://www.rednote.com/search_result?keyword=test",
+                "commentCoverage": {"requested": 0, "retrieved": 0, "stopReason": "not_requested"},
+            }],
+        }
+        slim = mcp_server._compact_mcp_payload("hongyan_search_sample", raw)
+        self.assertLess(len(json.dumps(slim, ensure_ascii=False)), len(json.dumps(raw, ensure_ascii=False)) * 0.65)
+        self.assertNotIn("likesPrecision", slim["topWorks"][0])
+        self.assertNotIn("sourceSearchUrl", slim["topWorks"][0])
+        self.assertNotIn("commentCoverage", slim["topWorks"][0])
+        self.assertNotIn("worksCsv", slim["files"])
 
 
 if __name__ == "__main__":

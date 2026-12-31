@@ -3,7 +3,7 @@
 
 # 红研 MCP & Agent Skills (`hongyan-mcp`)
 
-**小红书对标账号分析、小红书评论分析、抖音文案提取、B站视频总结、YouTube双语字幕、TikTok选品数据分析与微信公号/视频号调研 —— 6+1 旗舰 Agent Skills + 29 个本地浏览器只读 MCP 工具（零第三方依赖 · 零 Cookie 导出）**
+**小红书对标账号分析、小红书评论分析、抖音文案提取、B站视频总结、YouTube双语字幕、TikTok选品数据分析与微信公众号精读 —— 6+1 旗舰 Agent Skills + 12 个本地浏览器只读核心 MCP 工具（零第三方依赖 · 零 Cookie 导出）**
 
 [![CI](https://github.com/zhangxun-ai/hongyan-mcp/actions/workflows/ci.yml/badge.svg)](https://github.com/zhangxun-ai/hongyan-mcp/actions/workflows/ci.yml)
 [![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
@@ -111,11 +111,11 @@ flowchart LR
 
 如果已通过红研配置过 `hongyan`，先在电脑上的 AI 里说「只检查红研连接，告诉我版本，不读取网页」。已有可用连接时不用重复安装。
 
-- [通用 Skill ZIP](https://github.com/zhangxun-ai/hongyan-mcp/releases/download/v2026.12.29.10/hongyan-skill.zip) 只含 `SKILL.md` 和 MIT 许可。需要文件夹的应用请先解压，再选中包含 `SKILL.md` 的文件夹。也可在独立项目中用 `npx skills add zhangxun-ai/hongyan-mcp --skill hongyan`。从仓库安装时，工具可能把仓库中的其他文件也一起复制。
-- [豆包工作电脑版 Skill 1.1.0](https://github.com/zhangxun-ai/hongyan-mcp/releases/download/v2026.12.29.10/hongyan-doubao-skill.zip) 适合没有自定义连接器入口、可以执行本机脚本的账号。在「插件 · 技能 → + 添加 → 上传技能」导入。在「新工作任务」选「本地电脑」，选择「红研内容调研」。包内含本地查询脚本、图标和技能说明，不发起转录或写入。
+- [通用 Skill ZIP](https://github.com/zhangxun-ai/hongyan-mcp/releases/download/v2026.12.31.6/hongyan-skill.zip) 只含 `SKILL.md` 和 MIT 许可。需要文件夹的应用请先解压，再选中包含 `SKILL.md` 的文件夹。也可在独立项目中用 `npx skills add zhangxun-ai/hongyan-mcp --skill hongyan`。从仓库安装时，工具可能把仓库中的其他文件也一起复制。
+- [豆包工作电脑版 Skill 1.1.0](https://github.com/zhangxun-ai/hongyan-mcp/releases/download/v2026.12.31.6/hongyan-doubao-skill.zip) 适合没有自定义连接器入口、可以执行本机脚本的账号。在「插件 · 技能 → + 添加 → 上传技能」导入。在「新工作任务」选「本地电脑」，选择「红研内容调研」。包内含本地查询脚本、图标和技能说明，不发起转录或写入。
 - [腾讯 SkillHub](https://skillhub.cn/skills/indiv-hongyan/hongyan) 也提供[视频逐字稿](https://skillhub.cn/skills/indiv-hongyan/hongyan-video-transcript)和[飞书选题库](https://skillhub.cn/skills/indiv-hongyan/hongyan-feishu-sync)专用技能。
 
-[两个 ZIP 的 SHA-256](https://github.com/zhangxun-ai/hongyan-mcp/releases/download/v2026.12.29.10/SHA256SUMS.txt) · 上述压缩包不安装扩展和助手。联网调研需红研专业版，使用 AI 和转录可能另外消耗额度。
+[两个 ZIP 的 SHA-256](https://github.com/zhangxun-ai/hongyan-mcp/releases/download/v2026.12.31.6/SHA256SUMS.txt) · 上述压缩包不安装扩展和助手。联网调研需红研专业版，使用 AI 和转录可能另外消耗额度。
 
 ### 第二步：选你用的 AI
 
@@ -145,7 +145,7 @@ flowchart LR
 <details>
 <summary>独立安装与排障（22 个客户端代码，豆包工作手动添加）</summary>
 
-普通会员用上面的扩展步骤即可。独立安装请保留 Python 3.10+ 环境。使用 PyPI 时运行 `python -m pip install --upgrade hongyan-mcp==2026.12.29.10`，把下面的 `python3 install.py` 换成 `hongyan-install`。从源码安装时，先运行 `git clone https://github.com/zhangxun-ai/hongyan-mcp.git` 和 `cd hongyan-mcp`。
+普通会员用上面的扩展步骤即可。独立安装请保留 Python 3.10+ 环境。使用 PyPI 时运行 `python -m pip install --upgrade hongyan-mcp==2026.12.31.6`，把下面的 `python3 install.py` 换成 `hongyan-install`。从源码安装时，先运行 `git clone https://github.com/zhangxun-ai/hongyan-mcp.git` 和 `cd hongyan-mcp`。
 
 按浏览器选一条命令，换成你用的客户端代码，先预览。以下 ID 用于对应商店版，自加载扩展请核对浏览器中的实际 ID。
 
@@ -190,7 +190,9 @@ python3 install.py --extension-id gbdlhnjghmnfhcmndcpjnhbgnfiojdfn --browser edg
 
 ---
 
-## 29 个 MCP 工具
+## 12 个核心 MCP 工具（默认公开，与正式商店扩展一致）
+
+> 默认保守暴露商店扩展已完整支持的 **12 个核心工具与 5 个工作流 Prompt**，避免普通用户误调尚未开放的云端内测接口。开发与内测环境可设环境变量 `HONGYAN_MCP_DEV_CLOUD=1` 启用全量 29 工具。
 
 ### 一、多平台核心调研工具（12 个）
 
@@ -209,7 +211,11 @@ python3 install.py --extension-id gbdlhnjghmnfhcmndcpjnhbgnfiojdfn --browser edg
 | `hongyan_resume_task` | 完成平台验证或确认有效报价后，按原任务编号续跑。 |
 | `hongyan_task_status` | 重试前查看任务进度、已保存的作品、失败原因和计费状态。 |
 
-### 二、0 积分早报与商业达人选号工具（10 个）
+### 二、开发与内测扩展工具（17 个，需 `HONGYAN_MCP_DEV_CLOUD=1` 与配套开发版扩展）
+
+> 以下商业选号与微信云端批量工具默认不暴露在公开 `tools/list` 中，仅在开发/内测环境启用。
+
+#### 商业早报与达人选号（10 个）
 
 | 工具名 | 用途 |
 | --- | --- |
@@ -224,7 +230,7 @@ python3 install.py --extension-id gbdlhnjghmnfhcmndcpjnhbgnfiojdfn --browser edg
 | `hongyan_douyin_video_stats` | 查看抖音视频星图公开口径播放量与各项互动率。 |
 | `hongyan_save_commercial_creators` | 经用户确认后将 1–10 位达人非破坏式写入已连接的飞书「对标博主」表（先预览再 `confirmWrite=true`）。 |
 
-### 三、微信公众号与视频号研究工具（7 个，云端免开网页）
+#### 微信公众号与视频号云端工具（7 个）
 
 | 工具名 | 用途 |
 | --- | --- |
@@ -281,7 +287,7 @@ python3 install.py --extension-id gbdlhnjghmnfhcmndcpjnhbgnfiojdfn --browser edg
 python3 -m unittest discover -s tests -v
 
 # 在临时隔离环境检查已构建的 wheel
-python3 tests/check_wheel.py dist/hongyan_mcp-2026.12.29.10-py3-none-any.whl
+python3 tests/check_wheel.py dist/hongyan_mcp-2026.12.31.6-py3-none-any.whl
 ```
 
 ---
