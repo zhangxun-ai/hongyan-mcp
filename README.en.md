@@ -16,7 +16,7 @@
 [![Official Guide](https://img.shields.io/badge/Docs-5--Min_Setup_Guide-E11D48)](https://extensions.zhangxun.org/hongyan/ai-agent-mcp/)
 [![Case Playbook](https://img.shields.io/badge/Showcase-4_Before%2FAfter_Cases-10B981)](https://extensions.zhangxun.org/hongyan/mcp-cases/)
 
-**English** | [简体中文](README.md) | [Before vs. After Cases](https://extensions.zhangxun.org/hongyan/mcp-cases/) | [Prompt Cookbook](examples/prompts.md) | [Security Policy](SECURITY.md)
+**English** | [简体中文](README.md) | [Multi-Client & Windows Setup](https://extensions.zhangxun.org/hongyan/mcp-clients-guide/) | [Before vs. After Cases](https://extensions.zhangxun.org/hongyan/mcp-cases/) | [Prompt Cookbook](examples/prompts.md) | [Security Policy](SECURITY.md)
 
 </div>
 
@@ -79,10 +79,10 @@ Since `2026.12.27.2`, missing subtitles are reported as a gap in the evidence. F
 ### Optional Agent Skill downloads
 
 
-### Install the `6+1` Agent Skills Matrix (`skills.sh` / Claude Code / Codex / Cursor / TRAE / WorkBuddy)
+### Install the `7+1` Agent Skills Matrix (`skills.sh` / Claude Code / Codex / Cursor / TRAE / WorkBuddy)
 
 ```bash
-# Install the root hongyan umbrella skill + all 6 focused workflow skills (includes offline zero-dependency comment CSV analyzer)
+# Install the root hongyan umbrella skill + all 7 focused workflow skills (includes offline zero-dependency comment CSV analyzer & WeChat article study)
 npx skills add zhangxun-ai/hongyan-mcp --full-depth
 
 # Or install a single standalone skill (works offline without the browser extension!)
